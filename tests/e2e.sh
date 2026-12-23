@@ -4,6 +4,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
+fake=
 trap 'kill $fake 2>/dev/null || true; rm -rf "$work"' EXIT
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=test ca" -keyout "$work/ca.key" -out "$work/ca.pem" 2>/dev/null
 openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout "$work/srv.key" -out "$work/srv.csr" 2>/dev/null
@@ -24,7 +25,12 @@ run() {
     sleep 1
     status=0
     SSL_CERT_FILE="$work/ca.pem" DISCORD_TOKEN=test-token DISCORD_API_BASE="https://localhost:$port/api/v10" \
-        DISCORD_GATEWAY_URL="wss://localhost:$port/?v=10&encoding=json" timeout 60 "$work/bot" > "$work/out" 2>&1 || status=$?
+        DISCORD_GATEWAY_URL="wss://localhost:$port/?v=10&encoding=json" "$work/bot" > "$work/out" 2>&1 &
+    bot=$!
+    (sleep 60 && kill $bot 2>/dev/null && echo "e2e: the bot did not stop within 60 seconds" >> "$work/out") > /dev/null 2>&1 &
+    watchdog=$!
+    wait $bot || status=$?
+    kill $watchdog 2>/dev/null || true
     kill $fake 2>/dev/null || true
     wait $fake 2>/dev/null || true
 }
