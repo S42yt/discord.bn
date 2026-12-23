@@ -19,7 +19,7 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: burnlang/action-runner@main
+      - uses: burnlang/action-runner@v1
       - run: burn fmt --check src tests examples/bot/src
       - run: burn check
       - run: burn run tests/main.bn
@@ -40,7 +40,7 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: burnlang/action-runner@main
+      - uses: burnlang/action-runner@v1
       - name: Run a bot against a fake Discord
         env:
           PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
