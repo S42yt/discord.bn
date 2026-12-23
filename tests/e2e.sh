@@ -5,6 +5,9 @@ set -eu
 cd "$(dirname "$0")/.."
 export MSYS_NO_PATHCONV=1
 work=$(mktemp -d)
+if command -v cygpath >/dev/null 2>&1; then
+    work=$(cygpath -m "$work")
+fi
 fake=
 trap 'kill $fake 2>/dev/null || true; rm -rf "$work"' EXIT
 quiet() {
