@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: burnlang/action-runner@main
-      - run: burn fmt --check src src/net tests tests/e2e examples/bot/src
+      - run: burn fmt --check src tests examples/bot/src
       - run: burn check
       - run: burn test
       - name: Build the example bot
