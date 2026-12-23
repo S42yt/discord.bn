@@ -24,11 +24,16 @@ log = {"gateway": [], "rest": [], "errors": []}
 state = {"connections": 0, "posted": 0}
 
 
+def save():
+    with open(LOG + ".tmp", "w") as f:
+        json.dump(log, f, indent=1)
+    os.replace(LOG + ".tmp", LOG)
+
+
 def record(kind, item):
     with lock:
         log[kind].append(item)
-        with open(LOG, "w") as f:
-            json.dump(log, f, indent=1)
+        save()
 
 
 def read_head(conn, buf):
@@ -266,8 +271,7 @@ def main():
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("127.0.0.1", PORT))
     srv.listen(16)
-    with open(LOG, "w") as f:
-        json.dump(log, f)
+    save()
     while True:
         raw, _ = srv.accept()
         threading.Thread(target=handle, args=(raw,), daemon=True).start()
