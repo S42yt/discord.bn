@@ -3,14 +3,22 @@
 # certificate made for the run, and checks what the bot did. Needs python3 (or $PYTHON) and openssl.
 set -eu
 cd "$(dirname "$0")/.."
+export MSYS_NO_PATHCONV=1
 work=$(mktemp -d)
 fake=
 trap 'kill $fake 2>/dev/null || true; rm -rf "$work"' EXIT
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=test ca" -keyout "$work/ca.key" -out "$work/ca.pem" 2>/dev/null
-openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout "$work/srv.key" -out "$work/srv.csr" 2>/dev/null
+quiet() {
+    if ! "$@" > "$work/cmd.log" 2>&1; then
+        echo "e2e: $1 failed:"
+        cat "$work/cmd.log"
+        exit 1
+    fi
+}
+quiet openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=test ca" -keyout "$work/ca.key" -out "$work/ca.pem"
+quiet openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout "$work/srv.key" -out "$work/srv.csr"
 printf 'subjectAltName=DNS:localhost\n' > "$work/ext"
-openssl x509 -req -in "$work/srv.csr" -CA "$work/ca.pem" -CAkey "$work/ca.key" -CAcreateserial -days 1 -extfile "$work/ext" -out "$work/srv.pem" 2>/dev/null
-burn build tests/e2e/bot.bn -o "$work/bot" >/dev/null
+quiet openssl x509 -req -in "$work/srv.csr" -CA "$work/ca.pem" -CAkey "$work/ca.key" -CAcreateserial -days 1 -extfile "$work/ext" -out "$work/srv.pem"
+quiet burn build tests/e2e/bot.bn -o "$work/bot"
 port=${E2E_PORT:-8444}
 check() {
     if ! grep -qF -- "$1" "$work/out"; then

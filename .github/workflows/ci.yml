@@ -22,7 +22,7 @@ jobs:
       - uses: burnlang/action-runner@main
       - run: burn fmt --check src tests examples/bot/src
       - run: burn check
-      - run: burn test
+      - run: burn run tests/main.bn
       - name: Build the example bot
         working-directory: examples/bot
         run: burn build
