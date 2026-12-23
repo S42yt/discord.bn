@@ -1,4 +1,117 @@
-import "github.com/S42yt/discord.bn"
+import "std/json"
+import "std/testing"
+import "../src/lib.bn"
+import "../src/net/sha1.bn"
+import "../src/net/websocket.bn"
+import "std/encoding"
 
-assert(greet("Burn") == "Hello, Burn!")
-print("all tests passed")
+fun main() {
+    test("sha1 and the WebSocket accept key", fun() {
+        expectEqual(hexEncode(sha1(bytes("abc"))), "a9993e364706816aba3e25717850c26c9cd0d89d")
+        expectEqual(acceptKey("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    })
+
+    test("WebSocket frames round-trip, masked and unmasked", fun() {
+        [uint8] mask = [1, 2, 3, 4]
+        [uint8] none = []
+        for n in [0, 5, 125, 126, 300, 65535, 65536, 70000] {
+            [uint8] payload = []
+            for i in 0..n {
+                payload.push((i % 251) as uint8)
+            }
+            for m in [mask, none] {
+                var f = encodeFrame(1, payload, m)
+                var d = decodeFrame(f, 0)
+                expect(d.complete && d.fin, "frame of ${n} bytes is complete")
+                expectEqual(d.opcode, 1)
+                expectEqual(d.size, len(f))
+                expectEqual(d.payload, payload)
+                var cut = decodeFrame(slice(f, 0, len(f) - 1), 0)
+                expect(!cut.complete, "a cut frame of ${n} bytes is not complete")
+            }
+        }
+    })
+
+    test("wss URLs are split", fun() {
+        expectEqual(splitWssUrl("wss://gateway.discord.gg/?v=10&encoding=json"), ["gateway.discord.gg", "443", "/?v=10&encoding=json"])
+        expectEqual(splitWssUrl("wss://localhost:8444"), ["localhost", "8444", "/"])
+    })
+
+    test("intents and permissions combine", fun() {
+        expectEqual(Intents.DEFAULT, 1 | 512 | 1024 | 4096 | 8192)
+        expectEqual(Intents.GUILDS | Intents.MESSAGE_CONTENT, 32769)
+        expectEqual(Permissions.MODERATE_MEMBERS, 1099511627776)
+    })
+
+    test("embeds build Discord's JSON", fun() {
+        var e = new Embed().setTitle("Hi").setColor(Colors.RED).addField("a", "b", true).setFooter("f", "").setTimestamp(0)
+        expectEqual(toJSON(e.toData()), "{\"title\":\"Hi\",\"color\":15548997,\"footer\":{\"text\":\"f\"},\"timestamp\":\"1970-01-01T00:00:00.000Z\",\"fields\":[{\"name\":\"a\",\"value\":\"b\",\"inline\":true}]}")
+    })
+
+    test("timestamps", fun() {
+        expectEqual(isoTimestamp(1704067200123), "2024-01-01T00:00:00.123Z")
+        expectEqual(isoTimestamp(951782400000), "2000-02-29T00:00:00.000Z")
+        expectEqual(isoTimestamp(4102444799999), "2099-12-31T23:59:59.999Z")
+        expectEqual(snowflakeTime("175928847299117063"), 1462015105796)
+        expectEqual(timestampTag(1700000000, "R"), "<t:1700000000:R>")
+    })
+
+    test("components and messages", fun() {
+        var row = new ActionRow().add(Button.primary("go", "Go").setEmoji("🎉")).add(Button.link("https://burn.opengl.tech", "Docs"))
+        var m = MessageOptions.text("pick").addRow(row).setReply("9").setEphemeral(true).setAllowMentions(false)
+        expectEqual(toJSON(m.toData()), "{\"content\":\"pick\",\"embeds\":[],\"components\":[{\"type\":1,\"components\":[{\"type\":2,\"style\":1,\"label\":\"Go\",\"disabled\":false,\"custom_id\":\"go\",\"emoji\":{\"name\":\"🎉\"}},{\"type\":2,\"style\":5,\"label\":\"Docs\",\"disabled\":false,\"url\":\"https://burn.opengl.tech\"}]}],\"flags\":64,\"message_reference\":{\"message_id\":\"9\",\"fail_if_not_exists\":false},\"allowed_mentions\":{\"parse\":[]}}")
+        var menu = SelectMenu.strings("color").addOption("Red", "r", "").addOption("Blue", "b", "cold").setPlaceholder("Color")
+        expectEqual(toJSON(menu.toData()), "{\"type\":3,\"custom_id\":\"color\",\"min_values\":1,\"max_values\":1,\"disabled\":false,\"placeholder\":\"Color\",\"options\":[{\"label\":\"Red\",\"value\":\"r\"},{\"label\":\"Blue\",\"value\":\"b\",\"description\":\"cold\"}]}")
+        var modal = new Modal("fb", "Feedback").addField(TextInput.paragraph("text", "What do you think?").setRequired(false))
+        expectEqual(toJSON(modal.toData()), "{\"custom_id\":\"fb\",\"title\":\"Feedback\",\"components\":[{\"type\":1,\"components\":[{\"type\":4,\"custom_id\":\"text\",\"label\":\"What do you think?\",\"style\":2,\"required\":false,\"min_length\":0,\"max_length\":4000}]}]}")
+    })
+
+    test("commands", fun() {
+        var c = Command.slash("tag", "Tags").addSubcommand(Command.slash("show", "Shows one").addString("name", "Which", true)).setDefaultMemberPermissions(Permissions.MANAGE_MESSAGES).setDMPermission(false)
+        expectEqual(toJSON(c.toData()), "{\"type\":1,\"name\":\"tag\",\"description\":\"Tags\",\"options\":[{\"type\":1,\"name\":\"show\",\"description\":\"Shows one\",\"options\":[{\"type\":3,\"name\":\"name\",\"description\":\"Which\",\"required\":true}]}],\"default_member_permissions\":\"8192\",\"dm_permission\":false}")
+        var o = new CommandOption(4, "n", "How many").setRange(1, 10).addChoice("one", 1)
+        expectEqual(toJSON(o.toData()), "{\"type\":4,\"name\":\"n\",\"description\":\"How many\",\"choices\":[{\"name\":\"one\",\"value\":1}],\"min_value\":1,\"max_value\":10}")
+        expectEqual(toJSON(Command.user("Profile").toData()), "{\"type\":2,\"name\":\"Profile\",\"dm_permission\":true}")
+    })
+
+    test("messages and users are read from Discord's JSON", fun() {
+        var m = Message.from(parseJSON("{\"id\":\"1\",\"channel_id\":\"2\",\"guild_id\":\"3\",\"content\":\"hi <@5>\",\"author\":{\"id\":\"4\",\"username\":\"ada\",\"discriminator\":\"0\",\"global_name\":\"Ada L\"},\"member\":{\"nick\":\"Countess\",\"roles\":[\"7\"]},\"mentions\":[{\"id\":\"5\",\"username\":\"bob\"}],\"attachments\":[{\"id\":\"8\",\"filename\":\"a.png\",\"size\":12}],\"message_reference\":{\"message_id\":\"0\"}}"), null)
+        expectEqual(m.content, "hi <@5>")
+        expectEqual(m.author.tag(), "ada")
+        expectEqual(m.author.displayName(), "Ada L")
+        expectEqual(m.member!!.displayName(), "Countess")
+        expect(m.member!!.hasRole("7"), "member has role 7")
+        expect(m.mentionsUser("5"), "mentions 5")
+        expectEqual(m.attachments[0].filename, "a.png")
+        expectEqual(m.url(), "https://discord.com/channels/3/2/1")
+        expectEqual(m.referencedId, "0")
+        var old = User.from(parseJSON("{\"id\":\"9\",\"username\":\"old\",\"discriminator\":\"1234\",\"avatar\":\"a_x\"}"))
+        expectEqual(old.tag(), "old#1234")
+        expectEqual(old.avatarUrl(), "https://cdn.discordapp.com/avatars/9/a_x.gif?size=256")
+    })
+
+    test("interactions read options, subcommands and modal fields", fun() {
+        var i = Interaction.from(parseJSON("{\"id\":\"1\",\"token\":\"t\",\"type\":2,\"guild_id\":\"3\",\"member\":{\"user\":{\"id\":\"4\",\"username\":\"ada\"},\"permissions\":\"8192\"},\"data\":{\"name\":\"tag\",\"type\":1,\"options\":[{\"type\":1,\"name\":\"show\",\"options\":[{\"type\":3,\"name\":\"name\",\"value\":\"x\"},{\"type\":10,\"name\":\"w\",\"value\":2},{\"type\":6,\"name\":\"who\",\"value\":\"5\"}]}],\"resolved\":{\"users\":{\"5\":{\"id\":\"5\",\"username\":\"bob\"}}}}}"), null)
+        expectEqual(i.commandName, "tag")
+        expectEqual(i.subcommand, "show")
+        expectEqual(i.getString("name") ?? "", "x")
+        expectEqual(i.getNumber("w") ?? 0.0, 2.0)
+        expectEqual(i.getUser("who")!!.username, "bob")
+        expect(i.getString("missing") == null, "missing option is null")
+        expect(i.member!!.has(Permissions.MANAGE_MESSAGES), "has manage messages")
+        expect(!i.member!!.has(Permissions.BAN_MEMBERS), "has no ban members")
+        var s = Interaction.from(parseJSON("{\"id\":\"1\",\"token\":\"t\",\"type\":5,\"user\":{\"id\":\"4\",\"username\":\"ada\"},\"data\":{\"custom_id\":\"fb\",\"components\":[{\"type\":1,\"components\":[{\"type\":4,\"custom_id\":\"text\",\"value\":\"great\"}]}]}}"), null)
+        expect(s.isModalSubmit(), "is a modal submit")
+        expectEqual(s.getField("text"), "great")
+        expectEqual(s.user.username, "ada")
+    })
+
+    test("formatting helpers", fun() {
+        expectEqual(escapeMarkdown("*hi* _x_ `y`"), "\\*hi\\* \\_x\\_ \\`y\\`")
+        expectEqual(codeBlock("burn", "print(1)"), "```burn\nprint(1)\n```")
+        expectEqual(userMention("1") + channelMention("2") + roleMention("3"), "<@1><#2><@&3>")
+        expectEqual(new Emoji().identifier(), "")
+    })
+
+    finish()
+}

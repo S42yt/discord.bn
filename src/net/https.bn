@@ -1,0 +1,246 @@
+/**
+ * An HTTPS/1.1 client on top of `tls.bn` that keeps its connection open between requests, for APIs called many
+ * times such as Discord's. Native executables only; `std/http` works everywhere but starts `curl` for every request.
+ */
+import "std/strings"
+import "tls.bn"
+
+/**
+ * The answer to an HTTPS request.
+ *
+ * @param status the HTTP status code
+ * @param headers the response headers, with lower-case names
+ * @param body the response body
+ * @since 0.1.0
+ */
+pub def type HttpsResponse {
+    int status
+    {string: string} headers
+    string body
+}
+
+/**
+ * The request could not be sent or the answer could not be read.
+ *
+ * @since 0.1.0
+ */
+pub def struct HttpsError(message: string) : Exception(message) {}
+
+priv fun findCrlfCrlf(buf: [uint8], from: int): int {
+    var i = from + 3
+    if (i < 3) {
+        i = 3
+    }
+    while (i < len(buf)) {
+        if (buf[i] == 10 && buf[i - 1] == 13 && buf[i - 2] == 10 && buf[i - 3] == 13) {
+            return i + 1
+        }
+        i += 1
+    }
+    return -1
+}
+
+priv fun findCrlf(buf: [uint8], from: int): int {
+    var i = from + 1
+    while (i < len(buf)) {
+        if (buf[i] == 10 && buf[i - 1] == 13) {
+            return i - 1
+        }
+        i += 1
+    }
+    return -1
+}
+
+/**
+ * A client for one HTTPS server, which keeps the connection open for the next request.
+ *
+ * @since 0.1.0
+ * @example
+ *     var api = new HttpsClient("api.example.com", 443)
+ *     var r = api.request("GET", "/v1/status", ["Accept: application/json"], "")
+ *     print(r.status, r.body)
+ */
+pub def struct HttpsClient(host: string, port: int) {
+    priv TlsConn? conn = null
+    priv [uint8] buf = []
+    priv int timeoutMs = 30000
+
+    /** Sets how long to wait for the server's answer, in milliseconds (default 30000). */
+    fun setTimeout(ms: int) {
+        timeoutMs = ms
+    }
+
+    /** Closes the connection; the next request opens a new one. */
+    fun close() {
+        if (conn != null) {
+            conn!!.close()
+            conn = null
+        }
+        buf = []
+    }
+
+    /**
+     * Sends a request and reads the answer.
+     *
+     * @param method `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, ...
+     * @param path the path with the query, for example `/api/v10/users/@me`
+     * @param headers more header lines in the form `Name: value`
+     * @param body the request body, `""` for none
+     * @throws HttpsError when the server cannot be reached or answers something that is not HTTP
+     */
+    fun request(method: string, path: string, headers: [string], body: string): HttpsResponse {
+        var reused = conn != null && conn!!.isOpen()
+        try {
+            return attempt(method, path, headers, body)
+        } catch (e: HttpsError) {
+            if (!reused) {
+                throw e
+            }
+        } catch (e: TlsError) {
+            if (!reused) {
+                throw new HttpsError(e.message)
+            }
+        }
+        close()
+        try {
+            return attempt(method, path, headers, body)
+        } catch (e: TlsError) {
+            throw new HttpsError(e.message)
+        }
+    }
+
+    priv fun attempt(method: string, path: string, headers: [string], body: string): HttpsResponse {
+        if (conn == null || !conn!!.isOpen()) {
+            buf = []
+            conn = TlsConn.connect(host, port)
+        }
+        var c = conn!!
+        var hostHeader = host
+        if (port != 443) {
+            hostHeader = "${host}:${port}"
+        }
+        var data = bytes(body)
+        var head = "${method} ${path} HTTP/1.1\r\nHost: ${hostHeader}\r\nConnection: keep-alive\r\n"
+        for h in headers {
+            head = head + h + "\r\n"
+        }
+        if (len(data) > 0 || method == "POST" || method == "PUT" || method == "PATCH") {
+            head = head + "Content-Length: ${len(data)}\r\n"
+        }
+        var out = bytes(head + "\r\n")
+        for b in data {
+            out.push(b)
+        }
+        c.write(out)
+        var end = findCrlfCrlf(buf, 0)
+        while (end < 0) {
+            fill(c, len(buf) == 0)
+            end = findCrlfCrlf(buf, 0)
+        }
+        var lines = split(fromBytes(slice(buf, 0, end - 4)), "\r\n")
+        var statusLine = split(lines[0], " ")
+        if (len(statusLine) < 2 || !startsWith(statusLine[0], "HTTP/") || !isInt(statusLine[1])) {
+            close()
+            throw new HttpsError("${host} answered something that is not HTTP: ${lines[0]}")
+        }
+        var status = toInt(statusLine[1])
+        {string: string} hs = {}
+        for i in 1..len(lines) {
+            var colon = indexOf(lines[i], ":")
+            if (colon > 0) {
+                var name = lower(trim(substring(lines[i], 0, colon)))
+                var value = trim(substring(lines[i], colon + 1))
+                if (has(hs, name)) {
+                    hs[name] = hs[name]!! + ", " + value
+                } else {
+                    hs[name] = value
+                }
+            }
+        }
+        buf = slice(buf, end)
+        [uint8] bodyBytes = []
+        var keep = lower(hs["connection"] ?? "") != "close"
+        if (method == "HEAD" || status == 204 || status == 304 || (status >= 100 && status < 200)) {
+            bodyBytes = []
+        } else if (contains(lower(hs["transfer-encoding"] ?? ""), "chunked")) {
+            bodyBytes = readChunked(c)
+        } else if (has(hs, "content-length")) {
+            var n = toInt(hs["content-length"]!!)
+            while (len(buf) < n) {
+                fill(c, false)
+            }
+            bodyBytes = slice(buf, 0, n)
+            buf = slice(buf, n)
+        } else {
+            while (c.isOpen()) {
+                var part = c.read(timeoutMs)
+                if (part == null) {
+                    break
+                }
+                for b in part!! {
+                    buf.push(b)
+                }
+            }
+            bodyBytes = buf
+            buf = []
+            keep = false
+        }
+        if (!keep) {
+            close()
+        }
+        return HttpsResponse { status: status, headers: hs, body: fromBytes(bodyBytes) }
+    }
+
+    priv fun fill(c: TlsConn, first: bool) {
+        var part = c.read(timeoutMs)
+        if (part == null) {
+            close()
+            throw new HttpsError("${host} closed the connection")
+        }
+        if (len(part!!) == 0) {
+            close()
+            throw new HttpsError("${host} did not answer within ${timeoutMs} ms")
+        }
+        for b in part!! {
+            buf.push(b)
+        }
+    }
+
+    priv fun readChunked(c: TlsConn): [uint8] {
+        [uint8] out = []
+        while (true) {
+            var lineEnd = findCrlf(buf, 0)
+            while (lineEnd < 0) {
+                fill(c, false)
+                lineEnd = findCrlf(buf, 0)
+            }
+            var sizeText = trim(split(fromBytes(slice(buf, 0, lineEnd)), ";")[0])
+            if (!isInt(sizeText, 16)) {
+                close()
+                throw new HttpsError("${host} sent a broken chunked body")
+            }
+            var size = toInt(sizeText, 16)
+            buf = slice(buf, lineEnd + 2)
+            if (size == 0) {
+                var trailerEnd = findCrlf(buf, 0)
+                while (trailerEnd != 0) {
+                    if (trailerEnd > 0) {
+                        buf = slice(buf, trailerEnd + 2)
+                    } else {
+                        fill(c, false)
+                    }
+                    trailerEnd = findCrlf(buf, 0)
+                }
+                buf = slice(buf, 2)
+                return out
+            }
+            while (len(buf) < size + 2) {
+                fill(c, false)
+            }
+            for i in 0..size {
+                out.push(buf[i])
+            }
+            buf = slice(buf, size + 2)
+        }
+    }
+}

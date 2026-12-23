@@ -1,0 +1,13 @@
+[package]
+name = "github.com/S42yt/discord.bn/examples/bot"
+version = "0.1.0"
+kind = "app"
+target = "native"
+main = "src/main.bn"
+description = "An example Discord bot built with discord.bn"
+
+[dependencies]
+"github.com/S42yt/discord.bn" = { path = "../.." }
+
+[scripts]
+start = "burn run src/main.bn"

@@ -1,0 +1,160 @@
+/**
+ * An example bot: text commands, slash commands with options and autocomplete, embeds, buttons, a select menu, a
+ * modal, reactions and a welcome message.
+ *
+ * Run it with `DISCORD_TOKEN=... burn run src/main.bn`, or build it with `burn build`. Set `DEV_GUILD` to a server id
+ * to register the slash commands there only, where changes show at once.
+ */
+import "github.com/S42yt/discord.bn"
+import "std/log"
+import "std/process"
+import "std/random"
+import "std/strings"
+import "std/time"
+
+var startedAt = 0
+var question = ""
+var votes: {string: int} = {"yes": 0, "no": 0}
+
+fun pollMessage(): MessageOptions {
+    var embed = new Embed().setTitle(question).setColor(Colors.BLURPLE).addField("Yes", "${votes["yes"] ?? 0}", true).addField("No", "${votes["no"] ?? 0}", true)
+    var buttons = new ActionRow().add(Button.success("poll:yes", "Yes").setEmoji("👍")).add(Button.danger("poll:no", "No").setEmoji("👎"))
+    return MessageOptions.embed(embed).addRow(buttons)
+}
+
+fun uptime(): string {
+    var s = (nowMs() - startedAt) / 1000
+    return "${s / 3600}h ${(s / 60) % 60}m ${s % 60}s"
+}
+
+fun main() {
+    var token = env("DISCORD_TOKEN")
+    if (token == "") {
+        print("Set DISCORD_TOKEN to your bot's token (Developer Portal, your application, Bot, Reset Token).")
+        exit(1)
+    }
+    startedAt = nowMs()
+    var bot = new Client(token, Intents.DEFAULT | Intents.MESSAGE_CONTENT)
+    bot.commandGuild = env("DEV_GUILD")
+    bot.setPresence("online", ActivityType.WATCHING, "for /help")
+
+    bot.onReady(fun(r: Ready) {
+        Log.info("ready in ${len(r.guildIds)} servers; invite: https://discord.com/oauth2/authorize?client_id=${r.applicationId}&scope=bot+applications.commands&permissions=274878000192")
+    })
+
+    bot.textCommand("ping", fun(m: Message, args: [string]) {
+        var ms = bot.latency()
+        if (ms < 0) {
+            m.reply("Pong! (latency is measured after the first heartbeat)")
+        } else {
+            m.reply("Pong! Gateway latency ${ms} ms.")
+        }
+    })
+
+    bot.textCommand("echo", fun(m: Message, args: [string]) {
+        if (len(args) == 0) {
+            m.reply("Usage: `!echo <text>`")
+            return
+        }
+        m.replyWith(MessageOptions.text(join(args, " ")).setAllowMentions(false))
+    })
+
+    bot.onMessage(fun(m: Message) {
+        if (!m.author.bot && contains(lower(m.content), "burn")) {
+            m.react("🔥")
+        }
+    })
+
+    bot.command(Command.slash("help", "What this bot can do"), fun(i: Interaction) {
+        var e = new Embed().setTitle("discord.bn example bot").setDescription("A Discord bot written in Burn.").setColor(Colors.BLURPLE)
+        e.addField("/roll", "Roll a die", true).addField("/poll", "Start a poll", true).addField("/color", "Pick a color", true)
+        e.addField("/feedback", "Send feedback", true).addField("/info", "About a user", true).addField("/fruit", "Autocomplete", true)
+        e.addField("Text commands", "`!ping`, `!echo <text>`", false).setFooter("Up ${uptime()}", "").setTimestamp(nowMs())
+        var links = new ActionRow().add(Button.link("https://github.com/S42yt/discord.bn", "Source")).add(Button.link("https://burn.opengl.tech", "Burn"))
+        i.replyWith(MessageOptions.embed(e).addRow(links).setEphemeral(true))
+    })
+
+    bot.command(Command.slash("roll", "Rolls a die").addOption(new CommandOption(4, "sides", "How many sides (default 6)").setRange(2, 1000)), fun(i: Interaction) {
+        var sides = i.getInteger("sides") ?? 6
+        var n = randomInt(1, sides)
+        i.reply("🎲 ${i.user.mention()} rolled **${n}** (1-${sides})")
+    })
+
+    bot.command(Command.slash("poll", "Starts a yes or no poll").addString("question", "What to ask", true), fun(i: Interaction) {
+        question = i.getString("question") ?? "?"
+        votes = {"yes": 0, "no": 0}
+        i.replyWith(pollMessage())
+    })
+
+    bot.onComponent("poll:*", fun(i: Interaction) {
+        var choice = substring(i.customId, 5)
+        votes[choice] = (votes[choice] ?? 0) + 1
+        i.update(pollMessage())
+    })
+
+    bot.command(Command.slash("color", "Pick your favorite color"), fun(i: Interaction) {
+        var menu = SelectMenu.strings("color").setPlaceholder("Choose a color").addOption("Red", "red", "Warm").addOption("Green", "green", "Calm").addOption("Blue", "blue", "Cool")
+        i.replyWith(MessageOptions.text("Which one?").addRow(new ActionRow().add(menu)).setEphemeral(true))
+    })
+
+    bot.onComponent("color", fun(i: Interaction) {
+        var colors: {string: int} = {"red": Colors.RED, "green": Colors.GREEN, "blue": Colors.BLURPLE}
+        var c = i.values[0]
+        i.update(MessageOptions.embed(new Embed().setTitle("You picked ${c}").setColor(colors[c] ?? 0)))
+    })
+
+    bot.command(Command.slash("feedback", "Tell us what you think"), fun(i: Interaction) {
+        var modal = new Modal("feedback", "Feedback")
+        modal.addField(TextInput.short("subject", "Subject").setPlaceholder("In a few words").setLength(1, 100))
+        modal.addField(TextInput.paragraph("details", "Details").setRequired(false))
+        i.showModal(modal)
+    })
+
+    bot.onModal("feedback", fun(i: Interaction) {
+        Log.info("feedback from ${i.user.tag()}: ${i.getField("subject")}: ${i.getField("details")}")
+        i.replyEphemeral("Thanks for the feedback about **${escapeMarkdown(i.getField("subject"))}**!")
+    })
+
+    bot.command(Command.slash("info", "Shows information about a user").addUser("user", "Who (default you)", false), fun(i: Interaction) {
+        var u = i.getUser("user") ?? i.user
+        var e = new Embed().setAuthor(u.tag(), "", u.avatarUrl()).setThumbnail(u.avatarUrl()).setColor(Colors.GREY)
+        e.addField("Id", inlineCode(u.id), true).addField("Bot", "${u.bot}", true)
+        e.addField("Account created", timestampTag(snowflakeTime(u.id) / 1000, "R"), false)
+        i.replyWith(MessageOptions.embed(e))
+    })
+
+    var fruits = ["apple", "apricot", "banana", "blueberry", "cherry", "grape", "kiwi", "lemon", "mango", "orange", "peach", "pear", "plum", "strawberry"]
+    bot.command(Command.slash("fruit", "Picks a fruit").addOption(new CommandOption(3, "name", "Start typing").setRequired(true).setAutocomplete(true)), fun(i: Interaction) {
+        i.reply("You chose ${i.getString("name") ?? "nothing"} 🍓")
+    })
+    bot.onAutocomplete("fruit", fun(i: Interaction) {
+        [Choice] choices = []
+        for f in fruits {
+            if (startsWith(f, lower(i.focusedValue()))) {
+                choices.push(Choice { name: f, value: f })
+            }
+        }
+        i.respondChoices(choices)
+    })
+
+    bot.command(Command.user("Wave"), fun(i: Interaction) {
+        i.reply("${i.user.mention()} waves at ${userMention(i.targetId)} 👋")
+    })
+
+    bot.onMemberAdd(fun(m: Member) {
+        var g = bot.guilds[m.guildId] ?? null
+        if (g == null) {
+            return
+        }
+        var welcome = g!!.channelNamed("welcome") ?? g!!.channelNamed("general")
+        if (welcome != null) {
+            bot.rest.sendMessage(welcome!!.id, "Welcome to **${g!!.name}**, ${m.mention()}!")
+        }
+    })
+
+    bot.onError(fun(e: Exception) {
+        Log.error("handler failed: ${e.message}")
+    })
+
+    bot.login()
+}

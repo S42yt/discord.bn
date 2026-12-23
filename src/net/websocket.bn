@@ -1,0 +1,410 @@
+/**
+ * A WebSocket client (RFC 6455) for `wss://` URLs, on top of `tls.bn`. It answers pings, joins fragmented messages
+ * and masks what it sends, as clients must. Native executables only.
+ */
+import "std/encoding"
+import "std/math"
+import "std/random"
+import "std/strings"
+import "sha1.bn"
+import "tls.bn"
+
+/**
+ * A WebSocket connection failed or the server broke the protocol.
+ *
+ * @since 0.1.0
+ */
+pub def struct WebSocketError(message: string) : Exception(message) {}
+
+/**
+ * A message received on a WebSocket.
+ *
+ * @param kind `"text"`, `"binary"` or `"close"`
+ * @param text the text of a text message, or the reason of a close
+ * @param data the bytes of a binary message
+ * @param code the close code of a close (`1006` when the connection broke without one), otherwise `0`
+ * @since 0.1.0
+ */
+pub def type WsMessage {
+    string kind
+    string text
+    [uint8] data
+    int code
+}
+
+/**
+ * The parts of a `wss://` URL: host, port and the path with the query.
+ *
+ * @since 0.1.0
+ */
+pub fun splitWssUrl(url: string): [string] {
+    if (!startsWith(url, "wss://")) {
+        throw new WebSocketError("only wss:// URLs are supported, not ${url}")
+    }
+    var rest = substring(url, 6)
+    var path = "/"
+    var slash = indexOf(rest, "/")
+    var query = indexOf(rest, "?")
+    if (slash < 0 || (query >= 0 && query < slash)) {
+        slash = query
+    }
+    if (slash >= 0) {
+        path = substring(rest, slash)
+        rest = substring(rest, 0, slash)
+        if (startsWith(path, "?")) {
+            path = "/" + path
+        }
+    }
+    var port = "443"
+    var colon = indexOf(rest, ":")
+    if (colon >= 0) {
+        port = substring(rest, colon + 1)
+        rest = substring(rest, 0, colon)
+    }
+    return [rest, port, path]
+}
+
+/**
+ * The bytes of one frame: FIN set, the given opcode, masked with `mask` (4 bytes, as clients must), or unmasked
+ * when `mask` is empty (as servers send them).
+ *
+ * @since 0.1.0
+ */
+pub fun encodeFrame(opcode: int, payload: [uint8], mask: [uint8]): [uint8] {
+    [uint8] out = []
+    out.push((0x80 | opcode) as uint8)
+    var n = len(payload)
+    var bit = 0x80
+    if (len(mask) == 0) {
+        bit = 0
+    }
+    if (n < 126) {
+        out.push((bit | n) as uint8)
+    } else if (n < 65536) {
+        out.push((bit | 126) as uint8)
+        out.push(((n >> 8) & 0xff) as uint8)
+        out.push((n & 0xff) as uint8)
+    } else {
+        out.push((bit | 127) as uint8)
+        for i in 0..8 {
+            out.push(((n >> (56 - 8 * i)) & 0xff) as uint8)
+        }
+    }
+    if (len(mask) == 0) {
+        for b in payload {
+            out.push(b)
+        }
+        return out
+    }
+    for b in mask {
+        out.push(b)
+    }
+    for i, b in payload {
+        out.push(((b as int) ^ (mask[i % 4] as int)) as uint8)
+    }
+    return out
+}
+
+/**
+ * A frame decoded from the start of `buf` at `pos`.
+ *
+ * @param complete whether the buffer held the whole frame; when not, the other fields are not set
+ * @param size how many bytes of the buffer the frame took
+ * @since 0.1.0
+ */
+pub def type WsFrame {
+    bool complete
+    bool fin
+    int opcode
+    [uint8] payload
+    int size
+}
+
+/**
+ * Decodes the frame that starts at `pos` in `buf`, unmasking it if the sender masked it.
+ *
+ * @since 0.1.0
+ */
+pub fun decodeFrame(buf: [uint8], pos: int): WsFrame {
+    [uint8] none = []
+    var incomplete = WsFrame { complete: false, fin: false, opcode: 0, payload: none, size: 0 }
+    var have = len(buf) - pos
+    if (have < 2) {
+        return incomplete
+    }
+    var b0 = buf[pos] as int
+    var b1 = buf[pos + 1] as int
+    var masked = (b1 & 0x80) != 0
+    var n = b1 & 0x7f
+    var head = 2
+    if (n == 126) {
+        if (have < 4) {
+            return incomplete
+        }
+        n = ((buf[pos + 2] as int) << 8) | (buf[pos + 3] as int)
+        head = 4
+    } else if (n == 127) {
+        if (have < 10) {
+            return incomplete
+        }
+        n = 0
+        for i in 0..8 {
+            n = (n << 8) | (buf[pos + 2 + i] as int)
+        }
+        head = 10
+    }
+    var maskAt = pos + head
+    if (masked) {
+        head += 4
+    }
+    if (have < head + n) {
+        return incomplete
+    }
+    var payload = slice(buf, pos + head, pos + head + n)
+    if (masked) {
+        for i in 0..n {
+            payload[i] = ((payload[i] as int) ^ (buf[maskAt + i % 4] as int)) as uint8
+        }
+    }
+    return WsFrame { complete: true, fin: (b0 & 0x80) != 0, opcode: b0 & 0x0f, payload: payload, size: head + n }
+}
+
+/**
+ * The `Sec-WebSocket-Accept` value a server must answer to the key `key`.
+ *
+ * @since 0.1.0
+ */
+pub fun acceptKey(key: string): string {
+    return base64Encode(sha1(bytes(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")))
+}
+
+/**
+ * A WebSocket client connection.
+ *
+ * @since 0.1.0
+ * @example
+ *     var ws = WebSocket.connect("wss://echo.example.com/")
+ *     ws.sendText("hi")
+ *     var m = ws.receive(5000)
+ *     if (m != null) {
+ *         print(m.text)
+ *     }
+ *     ws.close(1000, "bye")
+ */
+pub def struct WebSocket(conn: TlsConn) {
+    priv [uint8] inbuf = []
+    priv int pos = 0
+    priv [uint8] partial = []
+    priv int partialOp = 0
+    priv bool closed = false
+
+    /**
+     * Connects to a `wss://` URL and completes the WebSocket handshake.
+     *
+     * @param url the URL, for example `wss://gateway.example.com/?v=1`
+     * @throws WebSocketError when the server does not accept the WebSocket, `TlsError` when it cannot be reached
+     */
+    static fun connect(url: string): WebSocket {
+        var parts = splitWssUrl(url)
+        var host = parts[0]
+        var port = toInt(parts[1])
+        [uint8] raw = []
+        for i in 0..16 {
+            raw.push(randomInt(0, 255) as uint8)
+        }
+        var key = base64Encode(raw)
+        var hostHeader = host
+        if (port != 443) {
+            hostHeader = "${host}:${port}"
+        }
+        var conn = TlsConn.connect(host, port)
+        conn.write(bytes("GET ${parts[2]} HTTP/1.1\r\nHost: ${hostHeader}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\nUser-Agent: burn-websocket\r\n\r\n"))
+        [uint8] got = []
+        var end = -1
+        while (end < 0) {
+            var part = conn.read(15000)
+            if (part == null || len(part!!) == 0) {
+                conn.close()
+                throw new WebSocketError("${host} did not answer the WebSocket handshake")
+            }
+            for b in part!! {
+                got.push(b)
+            }
+            for i in 3..len(got) {
+                if (got[i] == 10 && got[i - 1] == 13 && got[i - 2] == 10 && got[i - 3] == 13) {
+                    end = i + 1
+                    break
+                }
+            }
+            if (end < 0 && len(got) > 65536) {
+                conn.close()
+                throw new WebSocketError("the handshake answer of ${host} is too long")
+            }
+        }
+        var head = fromBytes(slice(got, 0, end))
+        var lines = split(head, "\r\n")
+        var status = split(lines[0], " ")
+        if (len(status) < 2 || status[1] != "101") {
+            conn.close()
+            throw new WebSocketError("${host} refused the WebSocket: ${lines[0]}")
+        }
+        var accepted = ""
+        for line in lines {
+            var colon = indexOf(line, ":")
+            if (colon > 0 && lower(trim(substring(line, 0, colon))) == "sec-websocket-accept") {
+                accepted = trim(substring(line, colon + 1))
+            }
+        }
+        if (accepted != acceptKey(key)) {
+            conn.close()
+            throw new WebSocketError("${host} answered the handshake with a wrong Sec-WebSocket-Accept")
+        }
+        var ws = new WebSocket(conn)
+        ws.feed(slice(got, end))
+        return ws
+    }
+
+    priv fun feed(data: [uint8]) {
+        if (pos > 65536 && pos * 2 > len(inbuf)) {
+            inbuf = slice(inbuf, pos)
+            pos = 0
+        }
+        for b in data {
+            inbuf.push(b)
+        }
+    }
+
+    priv fun sendFrame(opcode: int, payload: [uint8]) {
+        if (closed) {
+            throw new WebSocketError("the WebSocket is closed")
+        }
+        [uint8] mask = []
+        for i in 0..4 {
+            mask.push(randomInt(0, 255) as uint8)
+        }
+        conn.write(encodeFrame(opcode, payload, mask))
+    }
+
+    /** Sends a text message. */
+    fun sendText(text: string) {
+        sendFrame(1, bytes(text))
+    }
+
+    /** Sends a binary message. */
+    fun sendBinary(data: [uint8]) {
+        sendFrame(2, data)
+    }
+
+    /** Sends a ping. */
+    fun ping() {
+        [uint8] none = []
+        sendFrame(9, none)
+    }
+
+    /** Whether the connection is still open. */
+    fun isOpen(): bool {
+        return !closed
+    }
+
+    /**
+     * Waits up to `timeoutMs` milliseconds (`-1` for no limit) for the next message.
+     *
+     * @return the message, or `null` when none arrived in time; after a `"close"` message the connection is closed
+     */
+    fun receive(timeoutMs: int): WsMessage? {
+        [uint8] none = []
+        if (closed) {
+            return WsMessage { kind: "close", text: "", data: none, code: 1006 }
+        }
+        var deadline = clockMs() + timeoutMs
+        while (true) {
+            var f = decodeFrame(inbuf, pos)
+            if (f.complete) {
+                pos += f.size
+                if (f.opcode == 9) {
+                    sendFrame(10, f.payload)
+                    continue
+                }
+                if (f.opcode == 10) {
+                    continue
+                }
+                if (f.opcode == 8) {
+                    var code = 1005
+                    var reason = ""
+                    if (len(f.payload) >= 2) {
+                        code = ((f.payload[0] as int) << 8) | (f.payload[1] as int)
+                        reason = fromBytes(slice(f.payload, 2))
+                    }
+                    try {
+                        sendFrame(8, slice(f.payload, 0, min(2, len(f.payload))))
+                    } catch {
+                    }
+                    closed = true
+                    conn.close()
+                    return WsMessage { kind: "close", text: reason, data: none, code: code }
+                }
+                if (f.opcode == 0) {
+                    for b in f.payload {
+                        partial.push(b)
+                    }
+                    if (!f.fin) {
+                        continue
+                    }
+                    var op = partialOp
+                    var whole = partial
+                    partial = []
+                    return message(op, whole)
+                }
+                if (!f.fin) {
+                    partialOp = f.opcode
+                    partial = copy(f.payload)
+                    continue
+                }
+                return message(f.opcode, f.payload)
+            }
+            var wait = -1
+            if (timeoutMs >= 0) {
+                wait = deadline - clockMs()
+                if (wait <= 0) {
+                    return null
+                }
+            }
+            var part = conn.read(wait)
+            if (part == null) {
+                closed = true
+                return WsMessage { kind: "close", text: "the connection broke", data: none, code: 1006 }
+            }
+            if (len(part!!) == 0) {
+                return null
+            }
+            feed(part!!)
+        }
+    }
+
+    priv fun message(op: int, payload: [uint8]): WsMessage {
+        if (op == 1) {
+            [uint8] none = []
+            return WsMessage { kind: "text", text: fromBytes(payload), data: none, code: 0 }
+        }
+        return WsMessage { kind: "binary", text: "", data: payload, code: 0 }
+    }
+
+    /**
+     * Closes the connection with a close code, such as `1000` for a normal close.
+     */
+    fun close(code: int, reason: string) {
+        if (closed) {
+            return
+        }
+        [uint8] payload = [((code >> 8) & 0xff) as uint8, (code & 0xff) as uint8]
+        for b in bytes(reason) {
+            payload.push(b)
+        }
+        try {
+            sendFrame(8, payload)
+        } catch {
+        }
+        closed = true
+        conn.close()
+    }
+}

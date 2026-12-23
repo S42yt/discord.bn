@@ -1,0 +1,220 @@
+/**
+ * Operating system helpers for the network modules: which system the program runs on, C strings, TCP sockets and
+ * waiting for a socket to become readable. Native executables only.
+ */
+import "std/fs"
+import "std/memory"
+import "std/process"
+
+@Extern("getaddrinfo")
+fun cGetaddrinfo(host: int, port: int, hints: int, out: int): Int32
+
+@Extern("freeaddrinfo")
+fun cFreeaddrinfo(list: int): void
+
+@Extern("socket")
+fun cSocket(family: int, kind: int, protocol: int): Int32
+
+@Extern("burn_rt_unavailable", windows: "socket")
+fun cSocketWin(family: int, kind: int, protocol: int): int
+
+@Extern("connect")
+fun cConnect(fd: int, addr: int, len: int): Int32
+
+@Extern("close", windows: "closesocket")
+fun cClose(fd: int): Int32
+
+@Extern("poll", windows: "WSAPoll")
+fun cPoll(fds: int, n: int, timeout: int): Int32
+
+@Extern("setsockopt")
+fun cSetsockopt(fd: int, level: int, name: int, value: int, len: int): Int32
+
+@Extern("burn_rt_unavailable", windows: "WSAStartup")
+fun cWsaStartup(version: int, data: int): Int32
+
+@Extern("signal", windows: "burn_rt_unavailable")
+fun cSignal(sig: int, handler: int): int
+
+priv var systemName = ""
+priv var winsockStarted = false
+priv var pipeIgnored = false
+
+/**
+ * The operating system: `"windows"`, `"macos"` or `"linux"` (any other Unix is reported as `"linux"`).
+ *
+ * @since 0.1.0
+ */
+pub fun system(): string {
+    if (systemName == "") {
+        if (env("OS") == "Windows_NT") {
+            systemName = "windows"
+        } else if (fileExists("/System/Library/CoreServices/SystemVersion.plist")) {
+            systemName = "macos"
+        } else {
+            systemName = "linux"
+        }
+    }
+    return systemName
+}
+
+/**
+ * A copy of `text` as a NUL-terminated C string, allocated with `Memory.alloc`; free it with `Memory.free`.
+ *
+ * @since 0.1.0
+ */
+pub unsafe fun cString(text: string): int {
+    var b = bytes(text)
+    var p = Memory.alloc(len(b) + 1)
+    for i, c in b {
+        Memory.store8(p + i, c)
+    }
+    Memory.store8(p + len(b), 0)
+    return p
+}
+
+/**
+ * The NUL-terminated C string at `p` as a Burn string (`""` for a null pointer).
+ *
+ * @since 0.1.0
+ */
+pub unsafe fun fromCString(p: int): string {
+    if (p == 0) {
+        return ""
+    }
+    [uint8] out = []
+    var i = 0
+    while (true) {
+        var c = Memory.load8(p + i)
+        if (c == 0) {
+            break
+        }
+        out.push(c as uint8)
+        i += 1
+    }
+    return fromBytes(out)
+}
+
+/**
+ * The `n` bytes at `p` as an array.
+ *
+ * @since 0.1.0
+ */
+pub unsafe fun loadBytes(p: int, n: int): [uint8] {
+    [uint8] out = repeat([0 as uint8], n)
+    for i in 0..n {
+        out[i] = Memory.load8(p + i) as uint8
+    }
+    return out
+}
+
+/**
+ * Copies `data` to memory at `p`, which must have room for `len(data)` bytes.
+ *
+ * @since 0.1.0
+ */
+pub unsafe fun storeBytes(p: int, data: [uint8]) {
+    for i, c in data {
+        Memory.store8(p + i, c)
+    }
+}
+
+/**
+ * Opens a TCP connection to `host` on `port`.
+ *
+ * @return the socket, or `-1` when no address of the host accepted the connection
+ * @since 0.1.0
+ */
+pub unsafe fun tcpConnect(host: string, port: int): int {
+    if (system() == "windows" && !winsockStarted) {
+        var data = Memory.alloc(512)
+        cWsaStartup(0x0202, data)
+        Memory.free(data)
+        winsockStarted = true
+    }
+    if (system() != "windows" && !pipeIgnored) {
+        cSignal(13, 1)
+        pipeIgnored = true
+    }
+    var hints = Memory.alloc(64)
+    Memory.fill(hints, 0, 64)
+    Memory.store32(hints + 8, 1)
+    var out = Memory.alloc(8)
+    Memory.store64(out, 0)
+    var h = cString(host)
+    var p = cString(toString(port))
+    var r = cGetaddrinfo(h, p, hints, out)
+    Memory.free(h)
+    Memory.free(p)
+    Memory.free(hints)
+    var first = Memory.load64(out)
+    Memory.free(out)
+    if (r != 0 || first == 0) {
+        return -1
+    }
+    var addrAt = 24
+    if (system() != "linux") {
+        addrAt = 32
+    }
+    var fd = -1
+    var ai = first
+    while (ai != 0) {
+        var s = -1
+        if (system() == "windows") {
+            s = cSocketWin(Memory.load32(ai + 4), Memory.load32(ai + 8), Memory.load32(ai + 12))
+        } else {
+            s = cSocket(Memory.load32(ai + 4), Memory.load32(ai + 8), Memory.load32(ai + 12))
+        }
+        if (s >= 0) {
+            if (cConnect(s, Memory.load64(ai + addrAt), Memory.load32(ai + 16)) == 0) {
+                fd = s
+                break
+            }
+            cClose(s)
+        }
+        ai = Memory.load64(ai + 40)
+    }
+    cFreeaddrinfo(first)
+    if (fd >= 0) {
+        var one = Memory.alloc(4)
+        Memory.store32(one, 1)
+        cSetsockopt(fd, 6, 1, one, 4)
+        Memory.free(one)
+    }
+    return fd
+}
+
+/**
+ * Closes socket `fd`.
+ *
+ * @since 0.1.0
+ */
+pub unsafe fun closeSocket(fd: int) {
+    if (fd >= 0) {
+        cClose(fd)
+    }
+}
+
+/**
+ * Waits up to `timeoutMs` milliseconds (`-1` for no limit) until socket `fd` has data to read or was closed.
+ *
+ * @return whether it is readable now
+ * @since 0.1.0
+ */
+pub unsafe fun waitReadable(fd: int, timeoutMs: int): bool {
+    var pfd = Memory.alloc(16)
+    Memory.fill(pfd, 0, 16)
+    var events = 1
+    var at = 4
+    if (system() == "windows") {
+        Memory.store64(pfd, fd)
+        events = 0x300
+        at = 8
+    } else {
+        Memory.store32(pfd, fd)
+    }
+    Memory.store16(pfd + at, events)
+    var r = cPoll(pfd, 1, timeoutMs)
+    Memory.free(pfd)
+    return r > 0
+}

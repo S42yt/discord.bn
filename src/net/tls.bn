@@ -1,0 +1,321 @@
+/**
+ * TLS client connections through the system's OpenSSL (1.1 or 3), loaded while the program runs, so nothing has to
+ * be linked. Certificates and the host name are verified. Native executables only.
+ *
+ * OpenSSL is looked for in the usual places of each system: `libssl.so.3` on Linux, Homebrew and MacPorts on macOS,
+ * `libssl-3-x64.dll` (also the copy of Git for Windows) on Windows. `BURN_LIBSSL` and `BURN_LIBCRYPTO` name the
+ * files to use instead. The trusted certificates are OpenSSL's defaults; `SSL_CERT_FILE` names another file.
+ */
+import "std/dynlib"
+import "std/memory"
+import "std/process"
+import "std/result"
+import "std/fs"
+import "std/time"
+import "sys.bn"
+
+@Extern(pointer: true)
+fun callP0(f: int): int
+
+@Extern(pointer: true)
+fun callP1(f: int, a: int): int
+
+@Extern(pointer: true)
+fun callI1(f: int, a: int): Int32
+
+@Extern(pointer: true)
+fun callI2(f: int, a: int, b: int): Int32
+
+@Extern(pointer: true)
+fun callI3(f: int, a: int, b: int, c: int): Int32
+
+@Extern(pointer: true)
+fun callI4(f: int, a: int, b: int, c: int, d: int): Int32
+
+@Extern(pointer: true)
+fun callV1(f: int, a: int): void
+
+@Extern(pointer: true)
+fun callV3(f: int, a: int, b: int, c: int): void
+
+@Extern(pointer: true)
+fun callU0(f: int): UInt32
+
+/**
+ * A TLS connection could not be made or broke.
+ *
+ * @since 0.1.0
+ */
+pub def struct TlsError(message: string) : Exception(message) {}
+
+priv var loaded = false
+priv {string: int} fns = {}
+
+priv fun candidates(kind: string): [string] {
+    var override = env("BURN_LIB" + upper(kind))
+    if (override != "") {
+        return [override]
+    }
+    var sys = system()
+    if (sys == "macos") {
+        [string] out = []
+        for dir in ["/opt/homebrew/opt/openssl@3/lib", "/usr/local/opt/openssl@3/lib", "/opt/homebrew/lib", "/usr/local/lib", "/opt/local/lib", "/opt/homebrew/opt/openssl@1.1/lib", "/usr/local/opt/openssl@1.1/lib"] {
+            out.push("${dir}/lib${kind}.3.dylib")
+            out.push("${dir}/lib${kind}.1.1.dylib")
+        }
+        return out
+    }
+    if (sys == "windows") {
+        return ["lib${kind}-3-x64.dll", "C:/Program Files/Git/mingw64/bin/lib${kind}-3-x64.dll", "lib${kind}-1_1-x64.dll", "C:/Program Files/Git/mingw64/bin/lib${kind}-1_1-x64.dll"]
+    }
+    return ["lib${kind}.so.3", "lib${kind}.so", "lib${kind}.so.1.1"]
+}
+
+priv unsafe fun openFirst(kind: string): Library {
+    var tried: [string] = []
+    for name in candidates(kind) {
+        match Library.open(name) {
+            Result.Ok(lib) => {
+                return lib
+            }
+            Result.Err(e) => {
+                tried.push(name)
+            }
+        }
+    }
+    throw new TlsError("cannot load OpenSSL (lib${kind}); tried ${join(tried, ", ")}. Install OpenSSL, or set BURN_LIB${upper(kind)} to the library file")
+}
+
+priv unsafe fun load() {
+    if (loaded) {
+        return
+    }
+    var ssl = openFirst("ssl")
+    var crypto = openFirst("crypto")
+    for name in ["TLS_client_method", "SSL_CTX_new", "SSL_CTX_set_default_verify_paths", "SSL_CTX_load_verify_locations", "SSL_CTX_set_verify", "SSL_CTX_ctrl", "SSL_new", "SSL_set_fd", "SSL_ctrl", "SSL_set1_host", "SSL_connect", "SSL_get_error", "SSL_read", "SSL_write", "SSL_pending", "SSL_shutdown", "SSL_free", "SSL_get_verify_result"] {
+        match ssl.symbol(name) {
+            Result.Ok(f) => {
+                fns[name] = f
+            }
+            Result.Err(e) => {
+                throw new TlsError("the OpenSSL library ${ssl.name} has no ${name}; OpenSSL 1.1 or newer is needed")
+            }
+        }
+    }
+    for name in ["ERR_get_error", "ERR_error_string_n", "X509_verify_cert_error_string"] {
+        match crypto.symbol(name) {
+            Result.Ok(f) => {
+                fns[name] = f
+            }
+            Result.Err(e) => {
+                throw new TlsError("the OpenSSL library ${crypto.name} has no ${name}")
+            }
+        }
+    }
+    loaded = true
+}
+
+priv unsafe fun fn(name: string): int {
+    return fns[name]!!
+}
+
+/** The text of OpenSSL's queued errors, or `""`. */
+priv unsafe fun lastErrors(): string {
+    [string] out = []
+    var buf = Memory.alloc(256)
+    while (true) {
+        var e = callU0(fn("ERR_get_error")) as int
+        if (e == 0) {
+            break
+        }
+        callV3(fn("ERR_error_string_n"), e, buf, 256)
+        out.push(fromCString(buf))
+    }
+    Memory.free(buf)
+    return join(out, "; ")
+}
+
+priv var context = 0
+
+priv unsafe fun sharedContext(): int {
+    if (context != 0) {
+        return context
+    }
+    load()
+    var ctx = callP1(fn("SSL_CTX_new"), callP0(fn("TLS_client_method")))
+    if (ctx == 0) {
+        throw new TlsError("cannot create a TLS context: ${lastErrors()}")
+    }
+    callI1(fn("SSL_CTX_set_default_verify_paths"), ctx)
+    if (system() == "windows" && env("SSL_CERT_FILE") == "") {
+        for bundle in ["C:/Program Files/Git/mingw64/etc/ssl/certs/ca-bundle.crt", "C:/Program Files/Git/mingw64/ssl/certs/ca-bundle.crt"] {
+            if (fileExists(bundle)) {
+                var path = cString(bundle)
+                callI3(fn("SSL_CTX_load_verify_locations"), ctx, path, 0)
+                Memory.free(path)
+                break
+            }
+        }
+    }
+    callV3(fn("SSL_CTX_set_verify"), ctx, 1, 0)
+    callI4(fn("SSL_CTX_ctrl"), ctx, 78, 4, 0)
+    context = ctx
+    return ctx
+}
+
+/**
+ * A TLS connection to a server, verified against the host name.
+ *
+ * @since 0.1.0
+ * @example
+ *     var conn = TlsConn.connect("example.com", 443)
+ *     conn.write(bytes("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n"))
+ *     print(fromBytes(conn.readAll()))
+ */
+pub def struct TlsConn(host: string, fd: int, ssl: int) {
+    priv int buffer = 0
+    priv bool open = true
+
+    /**
+     * Connects to `host` on `port` and completes the TLS handshake.
+     *
+     * @throws TlsError when the server cannot be reached or its certificate is not trusted
+     */
+    static fun connect(host: string, port: int): TlsConn {
+        unsafe {
+            var ctx = sharedContext()
+            var fd = tcpConnect(host, port)
+            if (fd < 0) {
+                throw new TlsError("cannot connect to ${host}:${port}")
+            }
+            var ssl = callP1(fn("SSL_new"), ctx)
+            if (ssl == 0) {
+                closeSocket(fd)
+                throw new TlsError("cannot start TLS: ${lastErrors()}")
+            }
+            callI2(fn("SSL_set_fd"), ssl, fd)
+            var name = cString(host)
+            callI4(fn("SSL_ctrl"), ssl, 55, 0, name)
+            callI2(fn("SSL_set1_host"), ssl, name)
+            Memory.free(name)
+            if (callI1(fn("SSL_connect"), ssl) != 1) {
+                var why = lastErrors()
+                var verify = callI1(fn("SSL_get_verify_result"), ssl) as int
+                if (verify != 0) {
+                    why = "the certificate of ${host} is not trusted: ${fromCString(callP1(fn("X509_verify_cert_error_string"), verify))}"
+                }
+                callV1(fn("SSL_free"), ssl)
+                closeSocket(fd)
+                throw new TlsError("TLS handshake with ${host} failed: ${why}")
+            }
+            return new TlsConn(host, fd, ssl)
+        }
+    }
+
+    /** Whether the connection is still open. */
+    fun isOpen(): bool {
+        return open
+    }
+
+    /**
+     * Sends all of `data`.
+     *
+     * @throws TlsError when the connection broke
+     */
+    fun write(data: [uint8]) {
+        if (!open) {
+            throw new TlsError("the connection to ${host} is closed")
+        }
+        if (len(data) == 0) {
+            return
+        }
+        unsafe {
+            var p = Memory.alloc(len(data))
+            storeBytes(p, data)
+            var n = callI3(fn("SSL_write"), ssl, p, len(data))
+            Memory.free(p)
+            if (n <= 0) {
+                close()
+                throw new TlsError("cannot send to ${host}: ${lastErrors()}")
+            }
+        }
+    }
+
+    /**
+     * Reads what has arrived, waiting up to `timeoutMs` milliseconds (`-1` waits as long as it takes).
+     *
+     * @return the bytes read, `[]` when nothing arrived in time, or `null` when the server closed the connection
+     */
+    fun read(timeoutMs: int): [uint8]? {
+        if (!open) {
+            return null
+        }
+        unsafe {
+            if (buffer == 0) {
+                buffer = Memory.alloc(65536)
+            }
+            var deadline = clockMs() + timeoutMs
+            while (true) {
+                if (callI1(fn("SSL_pending"), ssl) <= 0) {
+                    var wait = -1
+                    if (timeoutMs >= 0) {
+                        wait = deadline - clockMs()
+                        if (wait < 0) {
+                            wait = 0
+                        }
+                    }
+                    if (!waitReadable(fd, wait)) {
+                        return []
+                    }
+                }
+                var n = callI3(fn("SSL_read"), ssl, buffer, 65536)
+                if (n > 0) {
+                    return loadBytes(buffer, n)
+                }
+                var err = callI2(fn("SSL_get_error"), ssl, n)
+                if (err == 2 || err == 3) {
+                    if (timeoutMs >= 0 && clockMs() >= deadline) {
+                        return []
+                    }
+                    continue
+                }
+                close()
+                return null
+            }
+        }
+    }
+
+    /** Reads until the server closes the connection. */
+    fun readAll(): [uint8] {
+        [uint8] out = []
+        while (true) {
+            var part = read(-1)
+            if (part == null) {
+                return out
+            }
+            out = out + part!!
+        }
+    }
+
+    /** Closes the connection; closing it again does nothing. */
+    fun close() {
+        if (!open) {
+            return
+        }
+        open = false
+        unsafe {
+            callI1(fn("SSL_shutdown"), ssl)
+            callV1(fn("SSL_free"), ssl)
+            closeSocket(fd)
+            if (buffer != 0) {
+                Memory.free(buffer)
+                buffer = 0
+            }
+        }
+    }
+}
+
+/** Milliseconds from a steady clock. */
+pub fun clockMs(): int {
+    return clock() / 1000000
+}
