@@ -1,0 +1,280 @@
+/**
+ * The connection to Discord's gateway: identify, heartbeats, resuming after a disconnect and the close codes that
+ * end a session. `lib.bn` turns its events into typed objects. Native executables only.
+ */
+import "std/json"
+import "std/log"
+import "std/math"
+import "std/random"
+import "std/strings"
+import "std/time"
+import "net/tls.bn"
+import "net/websocket.bn"
+
+/**
+ * The gateway closed the connection for a reason that reconnecting cannot fix, such as a wrong token.
+ *
+ * @param code the close code, for example `4004`
+ * @since 0.1.0
+ */
+pub def struct GatewayError(message: string, code: int) : Exception(message) {}
+
+/**
+ * What a close code of the gateway means when reconnecting cannot fix it, or `""` when the bot should reconnect.
+ *
+ * @since 0.1.0
+ */
+pub fun fatalCloseReason(code: int): string {
+    if (code == 4004) {
+        return "the token is not valid (close code 4004); copy it again from the Bot page of the Developer Portal"
+    }
+    if (code == 4010) {
+        return "the shard is not valid (close code 4010)"
+    }
+    if (code == 4011) {
+        return "the bot is in too many servers to run without sharding (close code 4011)"
+    }
+    if (code == 4012) {
+        return "the gateway version is not valid (close code 4012)"
+    }
+    if (code == 4013) {
+        return "the intents are not valid (close code 4013)"
+    }
+    if (code == 4014) {
+        return "the bot asked for privileged intents that are not enabled (close code 4014): turn on Message Content, Server Members or Presence Intent on the Bot page of the Developer Portal, or remove them from the intents"
+    }
+    return ""
+}
+
+/**
+ * One connection to the gateway, kept alive and resumed until `stop` is called.
+ *
+ * @param token the bot token
+ * @param intents the gateway intents, see `Intents`
+ * @param dispatch called with the name and data of every dispatched event, such as `MESSAGE_CREATE`
+ * @since 0.1.0
+ */
+pub def struct Gateway(token: string, intents: int, dispatch: fun(string, any): void) {
+    string url = "wss://gateway.discord.gg/?v=10&encoding=json"
+    string sessionId = ""
+    string resumeUrl = ""
+    int sequence = -1
+    int latencyMs = -1
+    int shardId = 0
+    int shardCount = 1
+    any presence = null
+    priv WebSocket? ws = null
+    priv bool running = false
+    priv int interval = 0
+    priv int nextBeat = 0
+    priv bool acked = true
+    priv int beatSentAt = 0
+    priv bool identified = false
+
+    /**
+     * Connects and handles events until `stop` is called.
+     *
+     * @throws GatewayError when Discord ends the session for good, such as for a wrong token
+     */
+    fun run() {
+        running = true
+        var failures = 0
+        while (running) {
+            var started = clockMs()
+            try {
+                serve()
+            } catch (e: GatewayError) {
+                running = false
+                throw e
+            } catch (e) {
+                Log.warn("discord: gateway connection lost: ${e.message}")
+            }
+            if (!running) {
+                break
+            }
+            if (clockMs() - started > 60000) {
+                failures = 0
+            }
+            var wait = min(60000, 1000 * pow(2, failures)) + randomInt(0, 1000)
+            if (failures == 0) {
+                wait = randomInt(500, 1500)
+            }
+            failures = min(failures + 1, 6)
+            Log.info("discord: reconnecting in ${wait} ms")
+            sleep(wait)
+        }
+    }
+
+    /** Disconnects and makes `run` return. */
+    fun stop() {
+        running = false
+        if (ws != null) {
+            ws!!.close(1000, "stopping")
+        }
+    }
+
+    /** Whether `run` is still connecting or connected. */
+    fun isRunning(): bool {
+        return running
+    }
+
+    /**
+     * Sends a gateway payload with opcode `op` and data `d`.
+     */
+    fun send(op: int, d: any) {
+        if (ws == null || !ws!!.isOpen()) {
+            throw new WebSocketError("the gateway is not connected")
+        }
+        {string: any} payload = {"op": op, "d": d}
+        var text = toJSON(payload)
+        Log.debug("discord: send op ${op}")
+        ws!!.sendText(text)
+    }
+
+    priv fun connectUrl(): string {
+        if (sessionId != "" && resumeUrl != "") {
+            if (contains(resumeUrl, "?")) {
+                return resumeUrl
+            }
+            return resumeUrl + "/?v=10&encoding=json"
+        }
+        return url
+    }
+
+    priv fun heartbeat() {
+        any d = null
+        if (sequence >= 0) {
+            d = sequence
+        }
+        beatSentAt = clockMs()
+        acked = false
+        send(1, d)
+        nextBeat = clockMs() + interval
+    }
+
+    priv fun identify() {
+        {string: any} properties = {"os": "burn", "browser": "discord.bn", "device": "discord.bn"}
+        {string: any} d = {"token": token, "intents": intents, "properties": properties, "large_threshold": 250}
+        if (shardCount > 1) {
+            d["shard"] = [shardId, shardCount]
+        }
+        if (presence != null) {
+            d["presence"] = presence
+        }
+        send(2, d)
+        identified = true
+    }
+
+    priv fun resume() {
+        {string: any} d = {"token": token, "session_id": sessionId, "seq": sequence}
+        send(6, d)
+    }
+
+    priv fun forgetSession() {
+        sessionId = ""
+        resumeUrl = ""
+        sequence = -1
+    }
+
+    priv fun serve() {
+        var target = connectUrl()
+        Log.debug("discord: connecting to ${target}")
+        var socket = WebSocket.connect(target)
+        ws = socket
+        interval = 0
+        acked = true
+        identified = false
+        while (running) {
+            var timeout = 60000
+            if (interval > 0) {
+                timeout = max(0, nextBeat - clockMs())
+            }
+            var m = socket.receive(timeout)
+            if (m == null) {
+                if (interval > 0 && clockMs() >= nextBeat) {
+                    if (!acked) {
+                        Log.warn("discord: no heartbeat answer, reconnecting")
+                        socket.close(4000, "zombie connection")
+                        return
+                    }
+                    heartbeat()
+                } else if (interval == 0) {
+                    socket.close(4000, "no hello")
+                    return
+                }
+                continue
+            }
+            var msg = m!!
+            if (msg.kind == "close") {
+                var fatal = fatalCloseReason(msg.code)
+                if (fatal != "") {
+                    throw new GatewayError(fatal, msg.code)
+                }
+                if (msg.code == 4007 || msg.code == 4009) {
+                    forgetSession()
+                }
+                Log.info("discord: gateway closed (${msg.code} ${msg.text})")
+                return
+            }
+            if (msg.kind != "text") {
+                continue
+            }
+            var payload = parseJSON(msg.text)
+            var op = JSON.get(payload, "op")
+            var d = JSON.get(payload, "d")
+            if (op == 0) {
+                var s = JSON.get(payload, "s")
+                if (s is int) {
+                    sequence = s
+                }
+                var t = JSON.get(payload, "t")
+                var name = ""
+                if (t is string) {
+                    name = t
+                }
+                if (name == "READY") {
+                    var sid = JSON.get(d, "session_id")
+                    var rurl = JSON.get(d, "resume_gateway_url")
+                    if (sid is string) {
+                        sessionId = sid
+                    }
+                    if (rurl is string) {
+                        resumeUrl = rurl
+                    }
+                }
+                dispatch(name, d)
+            } else if (op == 10) {
+                var hb = JSON.get(d, "heartbeat_interval")
+                interval = 41250
+                if (hb is int) {
+                    interval = hb
+                }
+                nextBeat = clockMs() + toInt(toFloat(interval) * random())
+                acked = true
+                if (sessionId != "") {
+                    resume()
+                } else {
+                    identify()
+                }
+            } else if (op == 11) {
+                acked = true
+                latencyMs = clockMs() - beatSentAt
+            } else if (op == 1) {
+                heartbeat()
+            } else if (op == 7) {
+                Log.info("discord: gateway asked to reconnect")
+                socket.close(4000, "reconnect")
+                return
+            } else if (op == 9) {
+                if (d == true && sessionId != "") {
+                    sleep(randomInt(1000, 5000))
+                    resume()
+                } else {
+                    forgetSession()
+                    sleep(randomInt(1000, 5000))
+                    identify()
+                }
+            }
+        }
+    }
+}

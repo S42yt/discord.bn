@@ -1,0 +1,39 @@
+import "std/process"
+import "../../src/lib.bn"
+
+fun main() {
+    var bot = new Client(env("DISCORD_TOKEN"), Intents.DEFAULT | Intents.MESSAGE_CONTENT)
+    bot.commandGuild = "200"
+    var events: [string] = []
+    bot.onReady(fun(r: Ready) {
+        print("ready as ${r.user.tag()} in ${len(r.guildIds)} servers")
+    })
+    bot.onGuildCreate(fun(g: Guild) {
+        print("guild ${g.name} with ${len(g.channels)} channels, general is ${g.channelNamed("general")!!.id}")
+    })
+    bot.textCommand("ping", fun(m: Message, args: [string]) {
+        print("ping from ${m.member!!.displayName()} with ${args}")
+        var sent = m.reply("Pong! ${join(args, " ")}")
+        print("sent ${sent.id}: ${sent.content}")
+        m.react("👍")
+        try {
+            bot.rest.sendMessage("999", "nowhere")
+        } catch (e: DiscordError) {
+            print("expected error ${e.status} ${e.code}")
+        }
+    })
+    bot.textCommand("quit", fun(m: Message, args: [string]) {
+        print("quit")
+        bot.stop()
+    })
+    bot.command(Command.slash("roll", "Rolls a die").addInteger("sides", "How many sides", false), fun(i: Interaction) {
+        print("roll ${i.getInteger("sides") ?? 6} by ${i.user.username}, admin ${i.member!!.has(Permissions.BAN_MEMBERS)}")
+        i.replyWith(MessageOptions.embed(new Embed().setTitle("Roll").setColor(Colors.GREEN)).addRow(new ActionRow().add(Button.success("vote:yes", "Again"))))
+    })
+    bot.onComponent("vote:*", fun(i: Interaction) {
+        print("button ${i.customId} on ${i.message!!.id}")
+        i.update(MessageOptions.text("voted"))
+    })
+    bot.login()
+    print("stopped")
+}

@@ -1,0 +1,83 @@
+/**
+ * SHA-1 (RFC 3174), for protocols that still use it such as the WebSocket handshake. Do not use it for security.
+ */
+
+priv fun rotl(x: int, n: int): int {
+    return ((x << n) | (x >> (32 - n))) & 0xffffffff
+}
+
+/**
+ * The 20-byte SHA-1 digest of `data`.
+ *
+ * @since 0.1.0
+ * @example
+ *     hexEncode(sha1(bytes("abc")))  // "a9993e364706816aba3e25717850c26c9cd0d89d"
+ */
+pub fun sha1(data: [uint8]): [uint8] {
+    var h0 = 0x67452301
+    var h1 = 0xEFCDAB89
+    var h2 = 0x98BADCFE
+    var h3 = 0x10325476
+    var h4 = 0xC3D2E1F0
+    var msg = copy(data)
+    var bits = len(data) * 8
+    msg.push(0x80 as uint8)
+    while (len(msg) % 64 != 56) {
+        msg.push(0 as uint8)
+    }
+    for i in 0..8 {
+        msg.push(((bits >> (56 - 8 * i)) & 0xff) as uint8)
+    }
+    var w = repeat([0], 80)
+    var chunk = 0
+    while (chunk < len(msg)) {
+        for i in 0..16 {
+            var at = chunk + 4 * i
+            w[i] = ((msg[at] as int) << 24) | ((msg[at + 1] as int) << 16) | ((msg[at + 2] as int) << 8) | (msg[at + 3] as int)
+        }
+        for i in 16..80 {
+            w[i] = rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1)
+        }
+        var a = h0
+        var b = h1
+        var c = h2
+        var d = h3
+        var e = h4
+        for i in 0..80 {
+            var f = 0
+            var k = 0
+            if (i < 20) {
+                f = (b & c) | ((b ^ 0xffffffff) & d)
+                k = 0x5A827999
+            } else if (i < 40) {
+                f = b ^ c ^ d
+                k = 0x6ED9EBA1
+            } else if (i < 60) {
+                f = (b & c) | (b & d) | (c & d)
+                k = 0x8F1BBCDC
+            } else {
+                f = b ^ c ^ d
+                k = 0xCA62C1D6
+            }
+            var t = (rotl(a, 5) + f + e + k + w[i]) & 0xffffffff
+            e = d
+            d = c
+            c = rotl(b, 30)
+            b = a
+            a = t
+        }
+        h0 = (h0 + a) & 0xffffffff
+        h1 = (h1 + b) & 0xffffffff
+        h2 = (h2 + c) & 0xffffffff
+        h3 = (h3 + d) & 0xffffffff
+        h4 = (h4 + e) & 0xffffffff
+        chunk += 64
+    }
+    [uint8] out = []
+    for h in [h0, h1, h2, h3, h4] {
+        for s in [24, 16, 8, 0] {
+            out.push(((h >> s) & 0xff) as uint8)
+        }
+    }
+    return out
+}

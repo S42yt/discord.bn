@@ -1,12 +1,2835 @@
 /**
- * Returns a friendly greeting.
+ * A Discord library for Burn, in the spirit of discord.js and discordgo: a gateway client with typed events,
+ * slash commands, buttons, select menus and modals routed to handlers, and a REST client with rate-limit handling.
  *
- * @param name who to greet
- * @return the greeting
+ * Bots run as native executables (`burn build`), since the gateway needs TLS, which comes from the system's
+ * OpenSSL. See the README for a full example.
+ *
  * @since 0.1.0
  * @example
- *     greet("Burn")  // "Hello, Burn!"
+ *     import "github.com/S42yt/discord.bn"
+ *     import "std/process"
+ *
+ *     fun main() {
+ *         var bot = new Client(env("DISCORD_TOKEN"), Intents.DEFAULT | Intents.MESSAGE_CONTENT)
+ *         bot.onMessage(fun(m: Message) {
+ *             if (m.content == "!ping") {
+ *                 m.reply("Pong!")
+ *             }
+ *         })
+ *         bot.login()
+ *     }
  */
-pub fun greet(name: string): string {
-    return "Hello, ${name}!"
+import "std/encoding"
+import "std/json"
+import "std/log"
+import "std/math"
+import "std/process"
+import "std/strings"
+import "std/time"
+import "gateway.bn"
+import "net/https.bn"
+import "net/tls.bn"
+
+/** The version of this library. */
+pub const VERSION = "0.1.0"
+
+/**
+ * Gateway intents: which events Discord sends. Combine them with `|`.
+ *
+ * `GUILD_MEMBERS`, `GUILD_PRESENCES` and `MESSAGE_CONTENT` are privileged: turn them on for the bot on the Bot page
+ * of the Developer Portal first, or Discord closes the connection with code 4014.
+ *
+ * @since 0.1.0
+ */
+pub def static struct Intents {
+    static const GUILDS = 1 << 0
+    static const GUILD_MEMBERS = 1 << 1
+    static const GUILD_MODERATION = 1 << 2
+    static const GUILD_EXPRESSIONS = 1 << 3
+    static const GUILD_INTEGRATIONS = 1 << 4
+    static const GUILD_WEBHOOKS = 1 << 5
+    static const GUILD_INVITES = 1 << 6
+    static const GUILD_VOICE_STATES = 1 << 7
+    static const GUILD_PRESENCES = 1 << 8
+    static const GUILD_MESSAGES = 1 << 9
+    static const GUILD_MESSAGE_REACTIONS = 1 << 10
+    static const GUILD_MESSAGE_TYPING = 1 << 11
+    static const DIRECT_MESSAGES = 1 << 12
+    static const DIRECT_MESSAGE_REACTIONS = 1 << 13
+    static const DIRECT_MESSAGE_TYPING = 1 << 14
+    static const MESSAGE_CONTENT = 1 << 15
+    static const GUILD_SCHEDULED_EVENTS = 1 << 16
+    static const AUTO_MODERATION_CONFIGURATION = 1 << 20
+    static const AUTO_MODERATION_EXECUTION = 1 << 21
+    static const GUILD_MESSAGE_POLLS = 1 << 24
+    static const DIRECT_MESSAGE_POLLS = 1 << 25
+    /** Servers, their messages and reactions, and direct messages: what most bots need, without privileged intents. */
+    static const DEFAULT = (1 << 0) | (1 << 9) | (1 << 10) | (1 << 12) | (1 << 13)
+}
+
+/**
+ * Permission flags, for `Command.setDefaultMemberPermissions` and `Member.has`.
+ *
+ * @since 0.1.0
+ */
+pub def static struct Permissions {
+    static const CREATE_INSTANT_INVITE = 1 << 0
+    static const KICK_MEMBERS = 1 << 1
+    static const BAN_MEMBERS = 1 << 2
+    static const ADMINISTRATOR = 1 << 3
+    static const MANAGE_CHANNELS = 1 << 4
+    static const MANAGE_GUILD = 1 << 5
+    static const ADD_REACTIONS = 1 << 6
+    static const VIEW_AUDIT_LOG = 1 << 7
+    static const PRIORITY_SPEAKER = 1 << 8
+    static const STREAM = 1 << 9
+    static const VIEW_CHANNEL = 1 << 10
+    static const SEND_MESSAGES = 1 << 11
+    static const SEND_TTS_MESSAGES = 1 << 12
+    static const MANAGE_MESSAGES = 1 << 13
+    static const EMBED_LINKS = 1 << 14
+    static const ATTACH_FILES = 1 << 15
+    static const READ_MESSAGE_HISTORY = 1 << 16
+    static const MENTION_EVERYONE = 1 << 17
+    static const USE_EXTERNAL_EMOJIS = 1 << 18
+    static const VIEW_GUILD_INSIGHTS = 1 << 19
+    static const CONNECT = 1 << 20
+    static const SPEAK = 1 << 21
+    static const MUTE_MEMBERS = 1 << 22
+    static const DEAFEN_MEMBERS = 1 << 23
+    static const MOVE_MEMBERS = 1 << 24
+    static const USE_VAD = 1 << 25
+    static const CHANGE_NICKNAME = 1 << 26
+    static const MANAGE_NICKNAMES = 1 << 27
+    static const MANAGE_ROLES = 1 << 28
+    static const MANAGE_WEBHOOKS = 1 << 29
+    static const MANAGE_GUILD_EXPRESSIONS = 1 << 30
+    static const USE_APPLICATION_COMMANDS = 1 << 31
+    static const REQUEST_TO_SPEAK = 1 << 32
+    static const MANAGE_EVENTS = 1 << 33
+    static const MANAGE_THREADS = 1 << 34
+    static const CREATE_PUBLIC_THREADS = 1 << 35
+    static const CREATE_PRIVATE_THREADS = 1 << 36
+    static const USE_EXTERNAL_STICKERS = 1 << 37
+    static const SEND_MESSAGES_IN_THREADS = 1 << 38
+    static const USE_EMBEDDED_ACTIVITIES = 1 << 39
+    static const MODERATE_MEMBERS = 1 << 40
+    static const VIEW_CREATOR_MONETIZATION_ANALYTICS = 1 << 41
+    static const USE_SOUNDBOARD = 1 << 42
+    static const CREATE_GUILD_EXPRESSIONS = 1 << 43
+    static const CREATE_EVENTS = 1 << 44
+    static const USE_EXTERNAL_SOUNDS = 1 << 45
+    static const SEND_VOICE_MESSAGES = 1 << 46
+    static const SEND_POLLS = 1 << 49
+    static const USE_EXTERNAL_APPS = 1 << 50
+}
+
+/**
+ * Discord's brand colors, for `Embed.setColor`.
+ *
+ * @since 0.1.0
+ */
+pub def static struct Colors {
+    static const BLURPLE = 0x5865F2
+    static const GREEN = 0x57F287
+    static const YELLOW = 0xFEE75C
+    static const FUCHSIA = 0xEB459E
+    static const RED = 0xED4245
+    static const WHITE = 0xFFFFFF
+    static const BLACK = 0x23272A
+    static const GREY = 0x99AAB5
+}
+
+/**
+ * Channel types.
+ *
+ * @since 0.1.0
+ */
+pub def static struct ChannelTypes {
+    static const TEXT = 0
+    static const DM = 1
+    static const VOICE = 2
+    static const GROUP_DM = 3
+    static const CATEGORY = 4
+    static const ANNOUNCEMENT = 5
+    static const ANNOUNCEMENT_THREAD = 10
+    static const PUBLIC_THREAD = 11
+    static const PRIVATE_THREAD = 12
+    static const STAGE_VOICE = 13
+    static const DIRECTORY = 14
+    static const FORUM = 15
+    static const MEDIA = 16
+}
+
+/**
+ * Button styles.
+ *
+ * @since 0.1.0
+ */
+pub def static struct ButtonStyle {
+    static const PRIMARY = 1
+    static const SECONDARY = 2
+    static const SUCCESS = 3
+    static const DANGER = 4
+    static const LINK = 5
+}
+
+/**
+ * The kinds of interaction.
+ *
+ * @since 0.1.0
+ */
+pub def static struct InteractionType {
+    static const PING = 1
+    static const COMMAND = 2
+    static const COMPONENT = 3
+    static const AUTOCOMPLETE = 4
+    static const MODAL_SUBMIT = 5
+}
+
+priv fun jstr(d: any, key: string): string {
+    if (!JSON.isObject(d)) {
+        return ""
+    }
+    var v = JSON.get(d, key)
+    if (v is string) {
+        return v
+    }
+    if (v is int) {
+        return toString(v)
+    }
+    return ""
+}
+
+priv fun jint(d: any, key: string): int {
+    if (!JSON.isObject(d)) {
+        return 0
+    }
+    var v = JSON.get(d, key)
+    if (v is int) {
+        return v
+    }
+    if (v is float) {
+        return toInt(v)
+    }
+    if (v is string && isInt(v)) {
+        return toInt(v)
+    }
+    return 0
+}
+
+priv fun jbool(d: any, key: string): bool {
+    if (!JSON.isObject(d)) {
+        return false
+    }
+    return JSON.get(d, key) == true
+}
+
+priv fun jget(d: any, key: string): any {
+    if (!JSON.isObject(d)) {
+        return null
+    }
+    return JSON.get(d, key)
+}
+
+priv fun jarr(d: any, key: string): [any] {
+    var v = jget(d, key)
+    if (v is [any]) {
+        return v
+    }
+    [any] none = []
+    return none
+}
+
+priv fun jstrings(d: any, key: string): [string] {
+    [string] out = []
+    for v in jarr(d, key) {
+        if (v is string) {
+            out.push(v)
+        }
+    }
+    return out
+}
+
+/**
+ * A Discord user.
+ *
+ * @since 0.1.0
+ */
+pub def struct User {
+    string id = ""
+    string username = ""
+    string globalName = ""
+    string discriminator = "0"
+    string avatar = ""
+    bool bot = false
+    /** The JSON object Discord sent, for fields this struct does not have. */
+    any raw = null
+
+    /** A user from Discord's JSON. */
+    static fun from(d: any): User {
+        var u = new User()
+        u.id = jstr(d, "id")
+        u.username = jstr(d, "username")
+        u.globalName = jstr(d, "global_name")
+        u.discriminator = jstr(d, "discriminator")
+        u.avatar = jstr(d, "avatar")
+        u.bot = jbool(d, "bot")
+        u.raw = d
+        return u
+    }
+
+    /** `name`, or `name#1234` for the users that still have a discriminator. */
+    fun tag(): string {
+        if (discriminator == "" || discriminator == "0") {
+            return username
+        }
+        return "${username}#${discriminator}"
+    }
+
+    /** The display name, or the username when there is none. */
+    fun displayName(): string {
+        if (globalName != "") {
+            return globalName
+        }
+        return username
+    }
+
+    /** `<@id>`, which mentions the user in a message. */
+    fun mention(): string {
+        return "<@${id}>"
+    }
+
+    /** The URL of the avatar, or of the default avatar when the user has none. */
+    fun avatarUrl(): string {
+        if (avatar == "") {
+            var n = 0
+            if (isInt(id)) {
+                n = (toInt(id) >> 22) % 6
+            }
+            return "https://cdn.discordapp.com/embed/avatars/${n}.png"
+        }
+        var ext = "png"
+        if (startsWith(avatar, "a_")) {
+            ext = "gif"
+        }
+        return "https://cdn.discordapp.com/avatars/${id}/${avatar}.${ext}?size=256"
+    }
+}
+
+/**
+ * A member of a server: a user with a nickname and roles there.
+ *
+ * @since 0.1.0
+ */
+pub def struct Member {
+    User user = new User()
+    string guildId = ""
+    string nick = ""
+    [string] roles = []
+    string joinedAt = ""
+    /** The member's permissions in the channel, as a number in a string; only set in interactions. */
+    string permissions = ""
+    any raw = null
+
+    /** A member from Discord's JSON; `guildId` is used when the JSON has none. */
+    static fun from(d: any, guildId: string): Member {
+        var m = new Member()
+        m.user = User.from(jget(d, "user"))
+        m.guildId = jstr(d, "guild_id")
+        if (m.guildId == "") {
+            m.guildId = guildId
+        }
+        m.nick = jstr(d, "nick")
+        m.roles = jstrings(d, "roles")
+        m.joinedAt = jstr(d, "joined_at")
+        m.permissions = jstr(d, "permissions")
+        m.raw = d
+        return m
+    }
+
+    /** The nickname, or the user's display name. */
+    fun displayName(): string {
+        if (nick != "") {
+            return nick
+        }
+        return user.displayName()
+    }
+
+    /** `<@id>`. */
+    fun mention(): string {
+        return user.mention()
+    }
+
+    /** Whether the member has the role with this id. */
+    fun hasRole(roleId: string): bool {
+        return contains(roles, roleId)
+    }
+
+    /**
+     * Whether the member has a permission, such as `Permissions.MANAGE_MESSAGES`; administrators have all of them.
+     * Only interactions carry the permissions, elsewhere this is `false`.
+     */
+    fun has(permission: int): bool {
+        if (!isInt(permissions)) {
+            return false
+        }
+        var p = toInt(permissions)
+        return (p & Permissions.ADMINISTRATOR) != 0 || (p & permission) == permission
+    }
+}
+
+/**
+ * A role of a server.
+ *
+ * @since 0.1.0
+ */
+pub def struct Role {
+    string id = ""
+    string name = ""
+    int color = 0
+    int position = 0
+    string permissions = "0"
+    bool hoist = false
+    bool mentionable = false
+    any raw = null
+
+    /** A role from Discord's JSON. */
+    static fun from(d: any): Role {
+        var r = new Role()
+        r.id = jstr(d, "id")
+        r.name = jstr(d, "name")
+        r.color = jint(d, "color")
+        r.position = jint(d, "position")
+        r.permissions = jstr(d, "permissions")
+        r.hoist = jbool(d, "hoist")
+        r.mentionable = jbool(d, "mentionable")
+        r.raw = d
+        return r
+    }
+
+    /** `<@&id>`. */
+    fun mention(): string {
+        return "<@&${id}>"
+    }
+}
+
+/**
+ * A channel: a text or voice channel, a category, a thread or a direct message.
+ *
+ * @since 0.1.0
+ */
+pub def struct Channel {
+    string id = ""
+    int type = 0
+    string guildId = ""
+    string name = ""
+    string topic = ""
+    string parentId = ""
+    int position = 0
+    bool nsfw = false
+    any raw = null
+
+    /** A channel from Discord's JSON; `guildId` is used when the JSON has none. */
+    static fun from(d: any, guildId: string): Channel {
+        var c = new Channel()
+        c.id = jstr(d, "id")
+        c.type = jint(d, "type")
+        c.guildId = jstr(d, "guild_id")
+        if (c.guildId == "") {
+            c.guildId = guildId
+        }
+        c.name = jstr(d, "name")
+        c.topic = jstr(d, "topic")
+        c.parentId = jstr(d, "parent_id")
+        c.position = jint(d, "position")
+        c.nsfw = jbool(d, "nsfw")
+        c.raw = d
+        return c
+    }
+
+    /** `<#id>`. */
+    fun mention(): string {
+        return "<#${id}>"
+    }
+
+    /** Whether messages can be sent in it. */
+    fun isTextBased(): bool {
+        return type == 0 || type == 1 || type == 2 || type == 3 || type == 5 || type == 10 || type == 11 || type == 12 || type == 13
+    }
+
+    /** Whether it is a thread. */
+    fun isThread(): bool {
+        return type == 10 || type == 11 || type == 12
+    }
+}
+
+/**
+ * A server (Discord's API calls them guilds).
+ *
+ * @since 0.1.0
+ */
+pub def struct Guild {
+    string id = ""
+    string name = ""
+    string icon = ""
+    string ownerId = ""
+    int memberCount = 0
+    bool unavailable = false
+    [Channel] channels = []
+    [Role] roles = []
+    any raw = null
+
+    /** A server from Discord's JSON. */
+    static fun from(d: any): Guild {
+        var g = new Guild()
+        g.id = jstr(d, "id")
+        g.name = jstr(d, "name")
+        g.icon = jstr(d, "icon")
+        g.ownerId = jstr(d, "owner_id")
+        g.memberCount = jint(d, "member_count")
+        if (g.memberCount == 0) {
+            g.memberCount = jint(d, "approximate_member_count")
+        }
+        g.unavailable = jbool(d, "unavailable")
+        for c in jarr(d, "channels") {
+            g.channels.push(Channel.from(c, g.id))
+        }
+        for t in jarr(d, "threads") {
+            g.channels.push(Channel.from(t, g.id))
+        }
+        for r in jarr(d, "roles") {
+            g.roles.push(Role.from(r))
+        }
+        g.raw = d
+        return g
+    }
+
+    /** The URL of the server's icon, or `""` when it has none. */
+    fun iconUrl(): string {
+        if (icon == "") {
+            return ""
+        }
+        var ext = "png"
+        if (startsWith(icon, "a_")) {
+            ext = "gif"
+        }
+        return "https://cdn.discordapp.com/icons/${id}/${icon}.${ext}?size=256"
+    }
+
+    /** The channel with this name, or `null`. */
+    fun channelNamed(name: string): Channel? {
+        for c in channels {
+            if (c.name == name) {
+                return c
+            }
+        }
+        return null
+    }
+
+    /** The role with this id, or `null`. */
+    fun role(id: string): Role? {
+        for r in roles {
+            if (r.id == id) {
+                return r
+            }
+        }
+        return null
+    }
+}
+
+/**
+ * An emoji: a Unicode one such as `"👍"` (no id), or a custom emoji of a server.
+ *
+ * @since 0.1.0
+ */
+pub def struct Emoji {
+    string id = ""
+    string name = ""
+    bool animated = false
+
+    /** An emoji from Discord's JSON. */
+    static fun from(d: any): Emoji {
+        var e = new Emoji()
+        e.id = jstr(d, "id")
+        e.name = jstr(d, "name")
+        e.animated = jbool(d, "animated")
+        return e
+    }
+
+    /** How reactions name it: the emoji itself, or `name:id` for a custom one. */
+    fun identifier(): string {
+        if (id == "") {
+            return name
+        }
+        return "${name}:${id}"
+    }
+
+    /** How a message shows it: the emoji itself, or `<:name:id>` for a custom one. */
+    fun toText(): string {
+        if (id == "") {
+            return name
+        }
+        if (animated) {
+            return "<a:${name}:${id}>"
+        }
+        return "<:${name}:${id}>"
+    }
+}
+
+/**
+ * A file attached to a message.
+ *
+ * @since 0.1.0
+ */
+pub def struct Attachment {
+    string id = ""
+    string filename = ""
+    string url = ""
+    string contentType = ""
+    int size = 0
+
+    /** An attachment from Discord's JSON. */
+    static fun from(d: any): Attachment {
+        var a = new Attachment()
+        a.id = jstr(d, "id")
+        a.filename = jstr(d, "filename")
+        a.url = jstr(d, "url")
+        a.contentType = jstr(d, "content_type")
+        a.size = jint(d, "size")
+        return a
+    }
+}
+
+/**
+ * A message in a channel.
+ *
+ * @since 0.1.0
+ */
+pub def struct Message {
+    string id = ""
+    string channelId = ""
+    /** The server's id, or `""` in a direct message. */
+    string guildId = ""
+    User author = new User()
+    /** The author as a member of the server; `null` in direct messages and for webhooks. */
+    Member? member = null
+    /** The text; empty for messages of other users unless the bot has the `MESSAGE_CONTENT` intent. */
+    string content = ""
+    string timestamp = ""
+    string editedTimestamp = ""
+    int type = 0
+    string webhookId = ""
+    /** The id of the message this one replies to, or `""`. */
+    string referencedId = ""
+    [User] mentions = []
+    [string] mentionRoles = []
+    [Attachment] attachments = []
+    any raw = null
+    /** The client that received it, which `reply`, `react`, `edit` and `delete` use. */
+    Client? client = null
+
+    /** A message from Discord's JSON. */
+    static fun from(d: any, client: Client?): Message {
+        var m = new Message()
+        m.id = jstr(d, "id")
+        m.channelId = jstr(d, "channel_id")
+        m.guildId = jstr(d, "guild_id")
+        m.author = User.from(jget(d, "author"))
+        var member = jget(d, "member")
+        if (member != null) {
+            var mem = Member.from(member, m.guildId)
+            mem.user = m.author
+            m.member = mem
+        }
+        m.content = jstr(d, "content")
+        m.timestamp = jstr(d, "timestamp")
+        m.editedTimestamp = jstr(d, "edited_timestamp")
+        m.type = jint(d, "type")
+        m.webhookId = jstr(d, "webhook_id")
+        m.referencedId = jstr(jget(d, "message_reference"), "message_id")
+        for u in jarr(d, "mentions") {
+            m.mentions.push(User.from(u))
+        }
+        m.mentionRoles = jstrings(d, "mention_roles")
+        for a in jarr(d, "attachments") {
+            m.attachments.push(Attachment.from(a))
+        }
+        m.raw = d
+        m.client = client
+        return m
+    }
+
+    priv fun bot(): Client {
+        if (client == null) {
+            throw new DiscordError("this message has no client to send with", 0, 0, null)
+        }
+        return client!!
+    }
+
+    /** Whether it was sent in a direct message. */
+    fun isDM(): bool {
+        return guildId == ""
+    }
+
+    /** Whether it mentions the user with this id. */
+    fun mentionsUser(userId: string): bool {
+        for u in mentions {
+            if (u.id == userId) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /** The link to the message. */
+    fun url(): string {
+        var g = guildId
+        if (g == "") {
+            g = "@me"
+        }
+        return "https://discord.com/channels/${g}/${channelId}/${id}"
+    }
+
+    /** Answers with a reply to this message. */
+    fun reply(text: string): Message {
+        return replyWith(MessageOptions.text(text))
+    }
+
+    /** Answers with a reply to this message, with embeds, components and more. */
+    fun replyWith(options: MessageOptions): Message {
+        options.replyTo = id
+        return bot().rest.send(channelId, options)
+    }
+
+    /** Sends a message to the same channel, without replying. */
+    fun send(text: string): Message {
+        return bot().rest.sendMessage(channelId, text)
+    }
+
+    /** Adds a reaction, such as `"👍"` or `"name:id"` for a custom emoji. */
+    fun react(emoji: string) {
+        bot().rest.addReaction(channelId, id, emoji)
+    }
+
+    /** Changes the text of the message; only the bot's own messages can be edited. */
+    fun edit(text: string): Message {
+        return bot().rest.editMessage(channelId, id, MessageOptions.text(text))
+    }
+
+    /** Deletes the message. */
+    fun delete() {
+        bot().rest.deleteMessage(channelId, id)
+    }
+}
+
+/**
+ * Someone added or removed a reaction.
+ *
+ * @since 0.1.0
+ */
+pub def struct Reaction {
+    string userId = ""
+    string channelId = ""
+    string messageId = ""
+    string guildId = ""
+    Emoji emoji = new Emoji()
+    /** The member who reacted; only set when a reaction is added in a server. */
+    Member? member = null
+    Client? client = null
+
+    /** A reaction event from Discord's JSON. */
+    static fun from(d: any, client: Client?): Reaction {
+        var r = new Reaction()
+        r.userId = jstr(d, "user_id")
+        r.channelId = jstr(d, "channel_id")
+        r.messageId = jstr(d, "message_id")
+        r.guildId = jstr(d, "guild_id")
+        r.emoji = Emoji.from(jget(d, "emoji"))
+        var member = jget(d, "member")
+        if (member != null) {
+            r.member = Member.from(member, r.guildId)
+        }
+        r.client = client
+        return r
+    }
+}
+
+/**
+ * A message was deleted.
+ *
+ * @since 0.1.0
+ */
+pub def type MessageDelete {
+    string id
+    string channelId
+    string guildId
+}
+
+/**
+ * A choice for an option of a slash command, or an autocomplete answer.
+ *
+ * @param value a `string`, `int` or `float`
+ * @since 0.1.0
+ */
+pub def type Choice {
+    string name
+    any value
+}
+
+/**
+ * Something a user did with the bot: used a slash command or a context menu, clicked a button, chose from a select
+ * menu, submitted a modal, or typed into an option with autocomplete.
+ *
+ * Answer within 3 seconds with `reply`, `defer`, `update`, `showModal` or `respondChoices`; after a `defer`, use
+ * `editReply` and `followUp`.
+ *
+ * @since 0.1.0
+ */
+pub def struct Interaction {
+    string id = ""
+    string token = ""
+    /** See `InteractionType`. */
+    int type = 0
+    string applicationId = ""
+    string guildId = ""
+    string channelId = ""
+    User user = new User()
+    /** The member who used it; `null` in direct messages. */
+    Member? member = null
+    /** The command's name, for commands and autocomplete. */
+    string commandName = ""
+    /** 1 slash command, 2 user context menu, 3 message context menu. */
+    int commandType = 0
+    /** The id of the user or message a context menu command was used on. */
+    string targetId = ""
+    /** The subcommand used, or `""`. */
+    string subcommand = ""
+    /** The subcommand group used, or `""`. */
+    string subcommandGroup = ""
+    /** The custom id of the button, select menu or modal. */
+    string customId = ""
+    int componentType = 0
+    /** The chosen values of a select menu. */
+    [string] values = []
+    /** The message a button or select menu is on. */
+    Message? message = null
+    string locale = ""
+    any raw = null
+    Client? client = null
+    priv {string: any} options = {}
+    priv {string: string} fields = {}
+    priv string focused = ""
+    priv bool answered = false
+
+    /** An interaction from Discord's JSON. */
+    static fun from(d: any, client: Client?): Interaction {
+        var i = new Interaction()
+        i.id = jstr(d, "id")
+        i.token = jstr(d, "token")
+        i.type = jint(d, "type")
+        i.applicationId = jstr(d, "application_id")
+        i.guildId = jstr(d, "guild_id")
+        i.channelId = jstr(d, "channel_id")
+        i.locale = jstr(d, "locale")
+        var member = jget(d, "member")
+        if (member != null) {
+            var m = Member.from(member, i.guildId)
+            i.member = m
+            i.user = m.user
+        } else {
+            i.user = User.from(jget(d, "user"))
+        }
+        var data = jget(d, "data")
+        i.commandName = jstr(data, "name")
+        i.commandType = jint(data, "type")
+        i.targetId = jstr(data, "target_id")
+        i.customId = jstr(data, "custom_id")
+        i.componentType = jint(data, "component_type")
+        i.values = jstrings(data, "values")
+        i.readOptions(jarr(data, "options"))
+        for row in jarr(data, "components") {
+            for c in jarr(row, "components") {
+                i.fields[jstr(c, "custom_id")] = jstr(c, "value")
+            }
+            var single = jget(row, "component")
+            if (single != null) {
+                i.fields[jstr(single, "custom_id")] = jstr(single, "value")
+            }
+        }
+        var msg = jget(d, "message")
+        if (msg != null) {
+            i.message = Message.from(msg, client)
+        }
+        i.raw = d
+        i.client = client
+        return i
+    }
+
+    priv fun readOptions(list: [any]) {
+        for o in list {
+            var t = jint(o, "type")
+            var name = jstr(o, "name")
+            if (t == 2) {
+                subcommandGroup = name
+                readOptions(jarr(o, "options"))
+            } else if (t == 1) {
+                subcommand = name
+                readOptions(jarr(o, "options"))
+            } else {
+                options[name] = jget(o, "value")
+                if (jbool(o, "focused")) {
+                    focused = name
+                }
+            }
+        }
+    }
+
+    priv fun bot(): Client {
+        if (client == null) {
+            throw new DiscordError("this interaction has no client to answer with", 0, 0, null)
+        }
+        return client!!
+    }
+
+    /** Whether it is a slash command or context menu command. */
+    fun isCommand(): bool {
+        return type == 2
+    }
+
+    /** Whether it is a click on a button. */
+    fun isButton(): bool {
+        return type == 3 && componentType == 2
+    }
+
+    /** Whether it is a choice in a select menu. */
+    fun isSelectMenu(): bool {
+        return type == 3 && componentType != 2
+    }
+
+    /** Whether it is a submitted modal. */
+    fun isModalSubmit(): bool {
+        return type == 5
+    }
+
+    /** Whether it asks for autocomplete choices. */
+    fun isAutocomplete(): bool {
+        return type == 4
+    }
+
+    /** Whether it has already been answered. */
+    fun isAnswered(): bool {
+        return answered
+    }
+
+    /** Whether the option was given. */
+    fun hasOption(name: string): bool {
+        return has(options, name)
+    }
+
+    /** The value of an option as Discord sent it, or `null`. */
+    fun option(name: string): any {
+        return options[name] ?? null
+    }
+
+    /** A string option, or `null` when it was not given. Also the id for user, channel, role and mentionable options. */
+    fun getString(name: string): string? {
+        var v = options[name] ?? null
+        if (v is string) {
+            return v
+        }
+        return null
+    }
+
+    /** An integer option, or `null`. */
+    fun getInteger(name: string): int? {
+        var v = options[name] ?? null
+        if (v is int) {
+            return v
+        }
+        return null
+    }
+
+    /** A number option, or `null`. */
+    fun getNumber(name: string): float? {
+        var v = options[name] ?? null
+        if (v is float) {
+            return v
+        }
+        if (v is int) {
+            return toFloat(v)
+        }
+        return null
+    }
+
+    /** A boolean option, or `null`. */
+    fun getBoolean(name: string): bool? {
+        var v = options[name] ?? null
+        if (v is bool) {
+            return v
+        }
+        return null
+    }
+
+    /** A user option as a `User`, from the users Discord sent with the interaction, or `null`. */
+    fun getUser(name: string): User? {
+        var id = getString(name)
+        if (id == null) {
+            return null
+        }
+        var u = jget(jget(jget(jget(raw, "data"), "resolved"), "users"), id!!)
+        if (u == null) {
+            return null
+        }
+        return User.from(u)
+    }
+
+    /** The name of the option the user is typing into, for autocomplete. */
+    fun focusedOption(): string {
+        return focused
+    }
+
+    /** What the user has typed so far into the focused option, for autocomplete. */
+    fun focusedValue(): string {
+        var v = options[focused] ?? null
+        if (v is string) {
+            return v
+        }
+        if (v == null) {
+            return ""
+        }
+        return toString(v)
+    }
+
+    /** The value of a text input of a submitted modal, or `""`. */
+    fun getField(customId: string): string {
+        return fields[customId] ?? ""
+    }
+
+    /** Answers with a message. */
+    fun reply(text: string) {
+        replyWith(MessageOptions.text(text))
+    }
+
+    /** Answers with a message only the user sees. */
+    fun replyEphemeral(text: string) {
+        replyWith(MessageOptions.text(text).setEphemeral(true))
+    }
+
+    /** Answers with a message with embeds, components and more. */
+    fun replyWith(options: MessageOptions) {
+        callback(4, options.toData())
+    }
+
+    /**
+     * Says the answer comes later, which gives up to 15 minutes instead of 3 seconds; send it with `editReply`.
+     * On a button or select menu, nothing is shown and `editReply` changes the message it is on.
+     */
+    fun defer(ephemeral: bool) {
+        if (type == 3 || type == 5) {
+            callback(6, null)
+            return
+        }
+        {string: any} data = {}
+        if (ephemeral) {
+            data["flags"] = 64
+        }
+        callback(5, data)
+    }
+
+    /** Changes the message the button or select menu is on, as the answer. */
+    fun update(options: MessageOptions) {
+        callback(7, options.toData())
+    }
+
+    /** Shows a modal (a form) as the answer. Not possible after `defer`. */
+    fun showModal(modal: Modal) {
+        callback(9, modal.toData())
+    }
+
+    /** Answers an autocomplete interaction with up to 25 choices. */
+    fun respondChoices(choices: [Choice]) {
+        [any] list = []
+        for c in choices {
+            if (len(list) < 25) {
+                {string: any} m = {"name": c.name, "value": c.value}
+                list.push(m)
+            }
+        }
+        {string: any} data = {"choices": list}
+        callback(8, data)
+    }
+
+    /** Changes the answer, for example after `defer`. */
+    fun editReply(options: MessageOptions): Message {
+        return bot().rest.editOriginalResponse(applicationId, token, options)
+    }
+
+    /** Sends another message after the answer. */
+    fun followUp(options: MessageOptions): Message {
+        return bot().rest.followUp(applicationId, token, options)
+    }
+
+    /** Deletes the answer. */
+    fun deleteReply() {
+        bot().rest.deleteOriginalResponse(applicationId, token)
+    }
+
+    priv fun callback(kind: int, data: any) {
+        if (answered && kind != 8) {
+            throw new DiscordError("the interaction was already answered; use editReply or followUp", 0, 40060, null)
+        }
+        bot().rest.interactionResponse(id, token, kind, data)
+        answered = true
+    }
+}
+
+/**
+ * The bot connected: its user and the servers it is in.
+ *
+ * @since 0.1.0
+ */
+pub def struct Ready {
+    User user = new User()
+    string sessionId = ""
+    string applicationId = ""
+    [string] guildIds = []
+}
+
+/**
+ * The time `unixMs` (milliseconds since 1970, UTC) in the ISO 8601 form Discord uses, such as
+ * `2024-01-31T12:00:00.000Z`.
+ *
+ * @since 0.1.0
+ */
+pub fun isoTimestamp(unixMs: int): string {
+    var days = unixMs / 86400000
+    var rest = unixMs % 86400000
+    if (rest < 0) {
+        rest += 86400000
+        days -= 1
+    }
+    var z = days + 719468
+    var era = z / 146097
+    if (z < 0 && z % 146097 != 0) {
+        era -= 1
+    }
+    var doe = z - era * 146097
+    var yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    var year = yoe + era * 400
+    var doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    var mp = (5 * doy + 2) / 153
+    var day = doy - (153 * mp + 2) / 5 + 1
+    var month = mp + 3
+    if (mp >= 10) {
+        month = mp - 9
+    }
+    if (month <= 2) {
+        year += 1
+    }
+    var h = rest / 3600000
+    var mi = (rest / 60000) % 60
+    var s = (rest / 1000) % 60
+    var ms = rest % 1000
+    return "${year}-${padLeft(toString(month), 2, "0")}-${padLeft(toString(day), 2, "0")}T${padLeft(toString(h), 2, "0")}:${padLeft(toString(mi), 2, "0")}:${padLeft(toString(s), 2, "0")}.${padLeft(toString(ms), 3, "0")}Z"
+}
+
+/**
+ * An embed: a card with a title, text, fields, images and a colored edge.
+ *
+ * @since 0.1.0
+ * @example
+ *     var e = new Embed().setTitle("Weather").setDescription("Sunny").setColor(Colors.YELLOW).addField("High", "24°C", true)
+ */
+pub def struct Embed {
+    priv {string: any} data = {}
+    priv [any] fieldList = []
+
+    /** Sets the title. */
+    fun setTitle(title: string): Embed {
+        data["title"] = title
+        return self
+    }
+
+    /** Sets the text under the title (Markdown, up to 4096 characters). */
+    fun setDescription(text: string): Embed {
+        data["description"] = text
+        return self
+    }
+
+    /** Makes the title a link. */
+    fun setURL(url: string): Embed {
+        data["url"] = url
+        return self
+    }
+
+    /** Sets the color of the edge, such as `0x5865F2` or `Colors.GREEN`. */
+    fun setColor(color: int): Embed {
+        data["color"] = color
+        return self
+    }
+
+    /** Shows a time at the bottom, in milliseconds since 1970 (`nowMs()` for now). */
+    fun setTimestamp(unixMs: int): Embed {
+        data["timestamp"] = isoTimestamp(unixMs)
+        return self
+    }
+
+    /** Sets the footer text, with an icon when `iconUrl` is not `""`. */
+    fun setFooter(text: string, iconUrl: string): Embed {
+        {string: any} f = {"text": text}
+        if (iconUrl != "") {
+            f["icon_url"] = iconUrl
+        }
+        data["footer"] = f
+        return self
+    }
+
+    /** Sets the author line at the top; `url` and `iconUrl` can be `""`. */
+    fun setAuthor(name: string, url: string, iconUrl: string): Embed {
+        {string: any} a = {"name": name}
+        if (url != "") {
+            a["url"] = url
+        }
+        if (iconUrl != "") {
+            a["icon_url"] = iconUrl
+        }
+        data["author"] = a
+        return self
+    }
+
+    /** Sets the large image. */
+    fun setImage(url: string): Embed {
+        {string: any} i = {"url": url}
+        data["image"] = i
+        return self
+    }
+
+    /** Sets the small image at the top right. */
+    fun setThumbnail(url: string): Embed {
+        {string: any} t = {"url": url}
+        data["thumbnail"] = t
+        return self
+    }
+
+    /** Adds a field; `inline` fields are shown side by side (up to 25 fields). */
+    fun addField(name: string, value: string, inline: bool): Embed {
+        {string: any} f = {"name": name, "value": value, "inline": inline}
+        fieldList.push(f)
+        return self
+    }
+
+    /** The embed as Discord's JSON. */
+    fun toData(): any {
+        {string: any} out = {}
+        for k, v in data {
+            out[k] = v
+        }
+        if (len(fieldList) > 0) {
+            out["fields"] = fieldList
+        }
+        return out
+    }
+}
+
+/**
+ * Something that can go in an `ActionRow`: a `Button`, `SelectMenu` or `TextInput`.
+ *
+ * @since 0.1.0
+ */
+pub def interface Component {
+    /** The component as Discord's JSON. */
+    fun toData(): any
+}
+
+/**
+ * A button. Clicks arrive as interactions with its custom id; see `Client.onComponent`.
+ *
+ * @since 0.1.0
+ * @example
+ *     var yes = Button.success("vote:yes", "Yes")
+ *     var docs = Button.link("https://burn.opengl.tech", "Docs")
+ */
+pub def struct Button(style: int, label: string, customId: string, url: string) :: Component {
+    priv string emoji = ""
+    priv bool disabled = false
+
+    /** A blurple button. */
+    static fun primary(customId: string, label: string): Button {
+        return new Button(1, label, customId, "")
+    }
+
+    /** A grey button. */
+    static fun secondary(customId: string, label: string): Button {
+        return new Button(2, label, customId, "")
+    }
+
+    /** A green button. */
+    static fun success(customId: string, label: string): Button {
+        return new Button(3, label, customId, "")
+    }
+
+    /** A red button. */
+    static fun danger(customId: string, label: string): Button {
+        return new Button(4, label, customId, "")
+    }
+
+    /** A button that opens a URL; clicks do not reach the bot. */
+    static fun link(url: string, label: string): Button {
+        return new Button(5, label, "", url)
+    }
+
+    /** Shows an emoji, such as `"🎉"` or `"name:id"` for a custom one. */
+    fun setEmoji(e: string): Button {
+        emoji = e
+        return self
+    }
+
+    /** Greys the button out. */
+    fun setDisabled(off: bool): Button {
+        disabled = off
+        return self
+    }
+
+    fun toData(): any {
+        {string: any} b = {"type": 2, "style": style, "label": label, "disabled": disabled}
+        if (style == 5) {
+            b["url"] = url
+        } else {
+            b["custom_id"] = customId
+        }
+        if (emoji != "") {
+            b["emoji"] = emojiData(emoji)
+        }
+        return b
+    }
+}
+
+priv fun emojiData(e: string): any {
+    var colon = indexOf(e, ":")
+    if (colon > 0) {
+        {string: any} custom = {"name": substring(e, 0, colon), "id": substring(e, colon + 1)}
+        return custom
+    }
+    {string: any} plain = {"name": e}
+    return plain
+}
+
+/**
+ * A select menu: of options you list (`SelectMenu.strings`), or of users, roles, channels or mentionables.
+ * Choices arrive as interactions with its custom id and `values`.
+ *
+ * @since 0.1.0
+ */
+pub def struct SelectMenu(kind: int, customId: string) :: Component {
+    priv string placeholder = ""
+    priv int minValues = 1
+    priv int maxValues = 1
+    priv bool disabled = false
+    priv [any] optionList = []
+
+    /** A menu of options added with `addOption`. */
+    static fun strings(customId: string): SelectMenu {
+        return new SelectMenu(3, customId)
+    }
+
+    /** A menu of the server's users. */
+    static fun users(customId: string): SelectMenu {
+        return new SelectMenu(5, customId)
+    }
+
+    /** A menu of the server's roles. */
+    static fun roles(customId: string): SelectMenu {
+        return new SelectMenu(6, customId)
+    }
+
+    /** A menu of users and roles. */
+    static fun mentionables(customId: string): SelectMenu {
+        return new SelectMenu(7, customId)
+    }
+
+    /** A menu of the server's channels. */
+    static fun channels(customId: string): SelectMenu {
+        return new SelectMenu(8, customId)
+    }
+
+    /** Adds an option to a `strings` menu; `description` can be `""`. */
+    fun addOption(label: string, value: string, description: string): SelectMenu {
+        {string: any} o = {"label": label, "value": value}
+        if (description != "") {
+            o["description"] = description
+        }
+        optionList.push(o)
+        return self
+    }
+
+    /** Sets the grey text shown before anything is chosen. */
+    fun setPlaceholder(text: string): SelectMenu {
+        placeholder = text
+        return self
+    }
+
+    /** Sets how many values can be chosen. */
+    fun setRange(min: int, max: int): SelectMenu {
+        minValues = min
+        maxValues = max
+        return self
+    }
+
+    /** Greys the menu out. */
+    fun setDisabled(off: bool): SelectMenu {
+        disabled = off
+        return self
+    }
+
+    fun toData(): any {
+        {string: any} m = {"type": kind, "custom_id": customId, "min_values": minValues, "max_values": maxValues, "disabled": disabled}
+        if (placeholder != "") {
+            m["placeholder"] = placeholder
+        }
+        if (kind == 3) {
+            m["options"] = optionList
+        }
+        return m
+    }
+}
+
+/**
+ * A text field of a `Modal`.
+ *
+ * @since 0.1.0
+ */
+pub def struct TextInput(customId: string, label: string, multiline: bool) :: Component {
+    priv bool required = true
+    priv string placeholder = ""
+    priv string value = ""
+    priv int minLength = 0
+    priv int maxLength = 4000
+
+    /** A one-line field. */
+    static fun short(customId: string, label: string): TextInput {
+        return new TextInput(customId, label, false)
+    }
+
+    /** A multi-line field. */
+    static fun paragraph(customId: string, label: string): TextInput {
+        return new TextInput(customId, label, true)
+    }
+
+    /** Whether the field must be filled in (default `true`). */
+    fun setRequired(on: bool): TextInput {
+        required = on
+        return self
+    }
+
+    /** Sets the grey text shown while the field is empty. */
+    fun setPlaceholder(text: string): TextInput {
+        placeholder = text
+        return self
+    }
+
+    /** Fills the field in already. */
+    fun setValue(text: string): TextInput {
+        value = text
+        return self
+    }
+
+    /** Sets how long the answer may be. */
+    fun setLength(min: int, max: int): TextInput {
+        minLength = min
+        maxLength = max
+        return self
+    }
+
+    fun toData(): any {
+        var style = 1
+        if (multiline) {
+            style = 2
+        }
+        {string: any} t = {"type": 4, "custom_id": customId, "label": label, "style": style, "required": required, "min_length": minLength, "max_length": maxLength}
+        if (placeholder != "") {
+            t["placeholder"] = placeholder
+        }
+        if (value != "") {
+            t["value"] = value
+        }
+        return t
+    }
+}
+
+/**
+ * A row of components: up to 5 buttons, or one select menu, or one text input in a modal.
+ *
+ * @since 0.1.0
+ */
+pub def struct ActionRow {
+    priv [Component] items = []
+
+    /** Adds a component. */
+    fun add(c: Component): ActionRow {
+        items.push(c)
+        return self
+    }
+
+    /** The row as Discord's JSON. */
+    fun toData(): any {
+        [any] list = []
+        for c in items {
+            list.push(c.toData())
+        }
+        {string: any} row = {"type": 1, "components": list}
+        return row
+    }
+}
+
+/**
+ * A form that pops up for the user, shown with `Interaction.showModal`. The answers arrive as a modal-submit
+ * interaction with its custom id; read them with `Interaction.getField`.
+ *
+ * @since 0.1.0
+ */
+pub def struct Modal(customId: string, title: string) {
+    priv [ActionRow] rows = []
+
+    /** Adds a text field, in a row of its own (up to 5). */
+    fun addField(input: TextInput): Modal {
+        rows.push(new ActionRow().add(input))
+        return self
+    }
+
+    /** The modal as Discord's JSON. */
+    fun toData(): any {
+        [any] list = []
+        for r in rows {
+            list.push(r.toData())
+        }
+        {string: any} m = {"custom_id": customId, "title": title, "components": list}
+        return m
+    }
+}
+
+/**
+ * What a message contains: text, embeds, components, a reply and who may be mentioned.
+ *
+ * @since 0.1.0
+ * @example
+ *     var options = MessageOptions.text("Pick one").addRow(new ActionRow().add(Button.primary("a", "A")))
+ */
+pub def struct MessageOptions {
+    string content = ""
+    [Embed] embeds = []
+    [ActionRow] rows = []
+    /** The id of the message to reply to, or `""`. */
+    string replyTo = ""
+    bool ephemeral = false
+    bool tts = false
+    /** Whether `@everyone`, `@here`, users and roles in the text ping anyone (default `true`). */
+    bool allowMentions = true
+    bool suppressEmbeds = false
+
+    /** A message with this text. */
+    static fun text(content: string): MessageOptions {
+        var o = new MessageOptions()
+        o.content = content
+        return o
+    }
+
+    /** A message with this embed. */
+    static fun embed(e: Embed): MessageOptions {
+        var o = new MessageOptions()
+        o.embeds.push(e)
+        return o
+    }
+
+    /** Sets the text. */
+    fun setContent(text: string): MessageOptions {
+        content = text
+        return self
+    }
+
+    /** Adds an embed (up to 10). */
+    fun addEmbed(e: Embed): MessageOptions {
+        embeds.push(e)
+        return self
+    }
+
+    /** Adds a row of components (up to 5). */
+    fun addRow(row: ActionRow): MessageOptions {
+        rows.push(row)
+        return self
+    }
+
+    /** Only the user who used the interaction sees the answer. Only for interaction answers. */
+    fun setEphemeral(on: bool): MessageOptions {
+        ephemeral = on
+        return self
+    }
+
+    /** Replies to the message with this id. */
+    fun setReply(messageId: string): MessageOptions {
+        replyTo = messageId
+        return self
+    }
+
+    /** Whether mentions in the text ping anyone. */
+    fun setAllowMentions(on: bool): MessageOptions {
+        allowMentions = on
+        return self
+    }
+
+    /** Reads the text aloud to those in the channel. */
+    fun setTTS(on: bool): MessageOptions {
+        tts = on
+        return self
+    }
+
+    /** Hides the previews of links in the text. */
+    fun setSuppressEmbeds(on: bool): MessageOptions {
+        suppressEmbeds = on
+        return self
+    }
+
+    /** The message as Discord's JSON. */
+    fun toData(): any {
+        {string: any} m = {"content": content}
+        [any] es = []
+        for e in embeds {
+            es.push(e.toData())
+        }
+        m["embeds"] = es
+        [any] cs = []
+        for r in rows {
+            cs.push(r.toData())
+        }
+        m["components"] = cs
+        if (tts) {
+            m["tts"] = true
+        }
+        var flags = 0
+        if (ephemeral) {
+            flags = flags | 64
+        }
+        if (suppressEmbeds) {
+            flags = flags | 4
+        }
+        if (flags != 0) {
+            m["flags"] = flags
+        }
+        if (replyTo != "") {
+            {string: any} ref = {"message_id": replyTo, "fail_if_not_exists": false}
+            m["message_reference"] = ref
+        }
+        if (!allowMentions) {
+            [any] none = []
+            {string: any} am = {"parse": none}
+            m["allowed_mentions"] = am
+        }
+        return m
+    }
+}
+
+/**
+ * An option of a slash command.
+ *
+ * @since 0.1.0
+ */
+pub def struct CommandOption(kind: int, name: string, description: string) {
+    priv bool required = false
+    priv bool autocomplete = false
+    priv [any] choices = []
+    priv any minValue = null
+    priv any maxValue = null
+    priv [int] channelTypes = []
+
+    /** The user must fill it in. */
+    fun setRequired(on: bool): CommandOption {
+        required = on
+        return self
+    }
+
+    /** Offers a fixed choice; the user can only pick from the choices (up to 25). */
+    fun addChoice(name: string, value: any): CommandOption {
+        {string: any} c = {"name": name, "value": value}
+        choices.push(c)
+        return self
+    }
+
+    /** Asks the bot for choices while the user types; see `Client.onAutocomplete`. */
+    fun setAutocomplete(on: bool): CommandOption {
+        autocomplete = on
+        return self
+    }
+
+    /** The smallest and largest number allowed, for integer and number options. */
+    fun setRange(min: any, max: any): CommandOption {
+        minValue = min
+        maxValue = max
+        return self
+    }
+
+    /** Which channel types may be picked, for channel options (see `ChannelTypes`). */
+    fun setChannelTypes(types: [int]): CommandOption {
+        channelTypes = types
+        return self
+    }
+
+    /** The option as Discord's JSON. */
+    fun toData(): any {
+        {string: any} o = {"type": kind, "name": name, "description": description}
+        if (required) {
+            o["required"] = true
+        }
+        if (autocomplete) {
+            o["autocomplete"] = true
+        }
+        if (len(choices) > 0) {
+            o["choices"] = choices
+        }
+        if (minValue != null) {
+            o["min_value"] = minValue
+        }
+        if (maxValue != null) {
+            o["max_value"] = maxValue
+        }
+        if (len(channelTypes) > 0) {
+            o["channel_types"] = channelTypes
+        }
+        return o
+    }
+}
+
+/**
+ * An application command: a slash command, or a context menu command on users or messages.
+ *
+ * @since 0.1.0
+ * @example
+ *     var roll = Command.slash("roll", "Rolls a die").addInteger("sides", "How many sides", false)
+ */
+pub def struct Command(kind: int, name: string, description: string) {
+    priv [any] optionList = []
+    priv string defaultPermissions = ""
+    priv bool dms = true
+    priv bool nsfw = false
+
+    /** A slash command; the name is lower case, 1 to 32 characters, without spaces. */
+    static fun slash(name: string, description: string): Command {
+        return new Command(1, name, description)
+    }
+
+    /** A command in the context menu of users ("Apps"). */
+    static fun user(name: string): Command {
+        return new Command(2, name, "")
+    }
+
+    /** A command in the context menu of messages ("Apps"). */
+    static fun message(name: string): Command {
+        return new Command(3, name, "")
+    }
+
+    /** Adds an option built with `CommandOption`. */
+    fun addOption(o: CommandOption): Command {
+        optionList.push(o.toData())
+        return self
+    }
+
+    priv fun simple(kind: int, name: string, description: string, required: bool): Command {
+        return addOption(new CommandOption(kind, name, description).setRequired(required))
+    }
+
+    /** Adds a text option. */
+    fun addString(name: string, description: string, required: bool): Command {
+        return simple(3, name, description, required)
+    }
+
+    /** Adds a whole-number option. */
+    fun addInteger(name: string, description: string, required: bool): Command {
+        return simple(4, name, description, required)
+    }
+
+    /** Adds a number option. */
+    fun addNumber(name: string, description: string, required: bool): Command {
+        return simple(10, name, description, required)
+    }
+
+    /** Adds a true or false option. */
+    fun addBoolean(name: string, description: string, required: bool): Command {
+        return simple(5, name, description, required)
+    }
+
+    /** Adds a user option; read it with `Interaction.getUser`. */
+    fun addUser(name: string, description: string, required: bool): Command {
+        return simple(6, name, description, required)
+    }
+
+    /** Adds a channel option; its value is the channel's id. */
+    fun addChannel(name: string, description: string, required: bool): Command {
+        return simple(7, name, description, required)
+    }
+
+    /** Adds a role option; its value is the role's id. */
+    fun addRole(name: string, description: string, required: bool): Command {
+        return simple(8, name, description, required)
+    }
+
+    /** Adds an option for a user or role; its value is the id. */
+    fun addMentionable(name: string, description: string, required: bool): Command {
+        return simple(9, name, description, required)
+    }
+
+    /** Adds a file option. */
+    fun addAttachment(name: string, description: string, required: bool): Command {
+        return simple(11, name, description, required)
+    }
+
+    /** Adds a subcommand, a `Command.slash` with its own options: `/settings show`, `/settings reset`. */
+    fun addSubcommand(sub: Command): Command {
+        {string: any} o = {"type": 1, "name": sub.name, "description": sub.description, "options": sub.optionList}
+        optionList.push(o)
+        return self
+    }
+
+    /** Only members with these permissions see the command, until a server changes it; `0` for administrators only. */
+    fun setDefaultMemberPermissions(permissions: int): Command {
+        defaultPermissions = toString(permissions)
+        return self
+    }
+
+    /** Whether the command can be used in direct messages with the bot (default `true`). */
+    fun setDMPermission(on: bool): Command {
+        dms = on
+        return self
+    }
+
+    /** Marks the command as age-restricted. */
+    fun setNSFW(on: bool): Command {
+        nsfw = on
+        return self
+    }
+
+    /** The command as Discord's JSON. */
+    fun toData(): any {
+        {string: any} c = {"type": kind, "name": name}
+        if (kind == 1) {
+            c["description"] = description
+            c["options"] = optionList
+        }
+        if (defaultPermissions != "") {
+            c["default_member_permissions"] = defaultPermissions
+        }
+        c["dm_permission"] = dms
+        if (nsfw) {
+            c["nsfw"] = true
+        }
+        return c
+    }
+}
+
+/**
+ * A request to Discord's API failed.
+ *
+ * @param status the HTTP status, or `0` when the request did not reach Discord
+ * @param code Discord's error code, such as `50013` for missing permissions, or `0`
+ * @param errors the details Discord sent, such as which field of a form was wrong, or `null`
+ * @since 0.1.0
+ */
+pub def struct DiscordError(message: string, status: int, code: int, errors: any) : Exception(message) {}
+
+priv fun routeKey(method: string, path: string): string {
+    var parts = split(split(path, "?")[0], "/")
+    [string] out = []
+    var prev = ""
+    var inReactions = false
+    for p in parts {
+        var seg = p
+        if (inReactions) {
+            seg = ":r"
+        } else if (len(p) > 60) {
+            seg = ":token"
+        } else if (len(p) >= 15 && isInt(p) && prev != "channels" && prev != "guilds" && prev != "webhooks") {
+            seg = ":id"
+        }
+        if (p == "reactions") {
+            inReactions = true
+        }
+        out.push(seg)
+        prev = p
+    }
+    return method + " " + join(out, "/")
+}
+
+/**
+ * A client for Discord's REST API, with the bot's token. `Client.rest` is one; use it directly to send messages
+ * without connecting to the gateway, which also works for webhooks and scripts.
+ *
+ * Rate limits are respected: the client waits when a route has no requests left, and when Discord answers 429 it
+ * waits as long as Discord says and tries again.
+ *
+ * @since 0.1.0
+ */
+pub def struct Rest(token: string) {
+    /** The API's base URL; `DISCORD_API_BASE` sets another one, for example for a test server. */
+    string apiBase = "https://discord.com/api/v10"
+    /** How often a request is tried again after a 429 or a server error. */
+    int maxRetries = 5
+    priv HttpsClient? http = null
+    priv string pathPrefix = ""
+    priv {string: int} bucketReset = {}
+    priv int globalReset = 0
+
+    fun init() {
+        var base = env("DISCORD_API_BASE")
+        if (base != "") {
+            apiBase = base
+        }
+    }
+
+    priv fun client(): HttpsClient {
+        if (http != null) {
+            return http!!
+        }
+        if (!startsWith(apiBase, "https://")) {
+            throw new DiscordError("the API base must be an https:// URL, not ${apiBase}", 0, 0, null)
+        }
+        var rest = substring(apiBase, 8)
+        var slash = indexOf(rest, "/")
+        var hostPort = rest
+        pathPrefix = ""
+        if (slash >= 0) {
+            hostPort = substring(rest, 0, slash)
+            pathPrefix = substring(rest, slash)
+        }
+        if (endsWith(pathPrefix, "/")) {
+            pathPrefix = substring(pathPrefix, 0, len(pathPrefix) - 1)
+        }
+        var host = hostPort
+        var port = 443
+        var colon = indexOf(hostPort, ":")
+        if (colon >= 0) {
+            host = substring(hostPort, 0, colon)
+            port = toInt(substring(hostPort, colon + 1))
+        }
+        var c = new HttpsClient(host, port)
+        http = c
+        return c
+    }
+
+    /**
+     * Sends a request to the API and returns the JSON answer, or `null` for an empty one.
+     *
+     * @param path the route after the base URL, such as `/channels/123/messages`
+     * @param body the JSON body, or `null` for none
+     * @throws DiscordError when Discord refuses the request or cannot be reached
+     */
+    fun request(method: string, path: string, body: any): any {
+        return requestWithReason(method, path, body, "")
+    }
+
+    /**
+     * Like `request`, with a reason that the server's audit log shows (for kicks, bans, role changes, ...).
+     */
+    fun requestWithReason(method: string, path: string, body: any, reason: string): any {
+        var c = client()
+        var key = routeKey(method, path)
+        var auth = token
+        if (!startsWith(auth, "Bot ") && !startsWith(auth, "Bearer ")) {
+            auth = "Bot " + auth
+        }
+        [string] headers = ["Authorization: ${auth}", "User-Agent: DiscordBot (https://github.com/S42yt/discord.bn, ${VERSION})", "Accept: application/json"]
+        var text = ""
+        if (body != null) {
+            text = toJSON(body)
+            headers.push("Content-Type: application/json")
+        }
+        if (reason != "") {
+            headers.push("X-Audit-Log-Reason: ${urlEncode(reason)}")
+        }
+        var attempt = 0
+        while (true) {
+            var waitUntil = max(globalReset, bucketReset[key] ?? 0)
+            var now = clockMs()
+            if (waitUntil > now) {
+                Log.debug("discord: waiting ${waitUntil - now} ms for the rate limit of ${key}")
+                sleep(waitUntil - now)
+            }
+            HttpsResponse r = HttpsResponse { status: 0, headers: {}, body: "" }
+            try {
+                r = c.request(method, pathPrefix + path, headers, text)
+            } catch (e: HttpsError) {
+                if (attempt < 2) {
+                    attempt += 1
+                    sleep(500 * attempt)
+                    continue
+                }
+                throw new DiscordError("cannot reach Discord: ${e.message}", 0, 0, null)
+            } catch (e: TlsError) {
+                if (attempt < 2) {
+                    attempt += 1
+                    sleep(500 * attempt)
+                    continue
+                }
+                throw new DiscordError("cannot reach Discord: ${e.message}", 0, 0, null)
+            }
+            var remaining = r.headers["x-ratelimit-remaining"] ?? ""
+            var resetAfter = r.headers["x-ratelimit-reset-after"] ?? ""
+            if (remaining == "0" && isNumber(resetAfter)) {
+                bucketReset[key] = clockMs() + toInt(toFloat(resetAfter) * 1000.0) + 50
+            }
+            if (r.status == 429) {
+                var retry = 1.0
+                var global = false
+                try {
+                    var info = JSON.parse(r.body)
+                    var ra = JSON.get(info, "retry_after")
+                    if (ra is float) {
+                        retry = ra
+                    } else if (ra is int) {
+                        retry = toFloat(ra)
+                    }
+                    global = JSON.get(info, "global") == true
+                } catch {
+                    var header = r.headers["retry-after"] ?? ""
+                    if (isNumber(header)) {
+                        retry = toFloat(header)
+                    }
+                }
+                var until = clockMs() + toInt(retry * 1000.0) + 50
+                if (global) {
+                    globalReset = until
+                } else {
+                    bucketReset[key] = until
+                }
+                attempt += 1
+                if (attempt > maxRetries) {
+                    throw new DiscordError("rate limited on ${key} more than ${maxRetries} times", 429, 0, null)
+                }
+                Log.warn("discord: rate limited on ${key}, waiting ${toInt(retry * 1000.0)} ms")
+                continue
+            }
+            if (r.status >= 500 && attempt < 2) {
+                attempt += 1
+                sleep(1000 * attempt)
+                continue
+            }
+            if (r.status >= 200 && r.status < 300) {
+                if (trim(r.body) == "") {
+                    return null
+                }
+                return parseJSON(r.body)
+            }
+            var code = 0
+            var message = r.body
+            any errors = null
+            try {
+                var info = JSON.parse(r.body)
+                code = jint(info, "code")
+                var m = jstr(info, "message")
+                if (m != "") {
+                    message = m
+                }
+                errors = jget(info, "errors")
+            } catch {
+            }
+            var detail = ""
+            if (errors != null) {
+                detail = " " + toJSON(errors)
+            }
+            var hint = ""
+            if (r.status == 401) {
+                hint = " (the token is not valid)"
+            } else if (code == 50013) {
+                hint = " (the bot is missing a permission for this)"
+            } else if (code == 50001) {
+                hint = " (the bot cannot see this channel or server)"
+            }
+            throw new DiscordError("${method} ${path} failed with HTTP ${r.status}, Discord error ${code}: ${message}${hint}${detail}", r.status, code, errors)
+        }
+    }
+
+    /** The bot's own user. */
+    fun getCurrentUser(): User {
+        return User.from(request("GET", "/users/@me", null))
+    }
+
+    /** A user by id. */
+    fun getUser(userId: string): User {
+        return User.from(request("GET", "/users/${userId}", null))
+    }
+
+    /** A channel by id. */
+    fun getChannel(channelId: string): Channel {
+        return Channel.from(request("GET", "/channels/${channelId}", null), "")
+    }
+
+    /** A server by id, with approximate member counts. */
+    fun getGuild(guildId: string): Guild {
+        return Guild.from(request("GET", "/guilds/${guildId}?with_counts=true", null))
+    }
+
+    /** The channels of a server. */
+    fun getGuildChannels(guildId: string): [Channel] {
+        [Channel] out = []
+        var list = request("GET", "/guilds/${guildId}/channels", null)
+        if (list is [any]) {
+            for c in list {
+                out.push(Channel.from(c, guildId))
+            }
+        }
+        return out
+    }
+
+    /** A member of a server. */
+    fun getMember(guildId: string, userId: string): Member {
+        return Member.from(request("GET", "/guilds/${guildId}/members/${userId}", null), guildId)
+    }
+
+    /** A message by id. */
+    fun getMessage(channelId: string, messageId: string): Message {
+        return Message.from(request("GET", "/channels/${channelId}/messages/${messageId}", null), null)
+    }
+
+    /** The newest messages of a channel, newest first (up to 100). */
+    fun getMessages(channelId: string, limit: int): [Message] {
+        [Message] out = []
+        var list = request("GET", "/channels/${channelId}/messages?limit=${max(1, min(100, limit))}", null)
+        if (list is [any]) {
+            for m in list {
+                out.push(Message.from(m, null))
+            }
+        }
+        return out
+    }
+
+    /** Sends a text message to a channel. */
+    fun sendMessage(channelId: string, text: string): Message {
+        return send(channelId, MessageOptions.text(text))
+    }
+
+    /** Sends a message with embeds, components and more to a channel. */
+    fun send(channelId: string, options: MessageOptions): Message {
+        return Message.from(request("POST", "/channels/${channelId}/messages", options.toData()), null)
+    }
+
+    /** Changes one of the bot's messages. */
+    fun editMessage(channelId: string, messageId: string, options: MessageOptions): Message {
+        return Message.from(request("PATCH", "/channels/${channelId}/messages/${messageId}", options.toData()), null)
+    }
+
+    /** Deletes a message. */
+    fun deleteMessage(channelId: string, messageId: string) {
+        request("DELETE", "/channels/${channelId}/messages/${messageId}", null)
+    }
+
+    /** Deletes 2 to 100 messages that are less than two weeks old. */
+    fun bulkDelete(channelId: string, messageIds: [string]) {
+        {string: any} body = {"messages": messageIds}
+        request("POST", "/channels/${channelId}/messages/bulk-delete", body)
+    }
+
+    /** Pins a message. */
+    fun pinMessage(channelId: string, messageId: string) {
+        request("PUT", "/channels/${channelId}/pins/${messageId}", null)
+    }
+
+    /** Adds the bot's reaction, such as `"👍"` or `"name:id"` for a custom emoji. */
+    fun addReaction(channelId: string, messageId: string, emoji: string) {
+        request("PUT", "/channels/${channelId}/messages/${messageId}/reactions/${urlEncode(emoji)}/@me", null)
+    }
+
+    /** Removes the bot's reaction. */
+    fun removeReaction(channelId: string, messageId: string, emoji: string) {
+        request("DELETE", "/channels/${channelId}/messages/${messageId}/reactions/${urlEncode(emoji)}/@me", null)
+    }
+
+    /** Shows "Bot is typing..." for up to 10 seconds or until the bot sends a message. */
+    fun triggerTyping(channelId: string) {
+        request("POST", "/channels/${channelId}/typing", null)
+    }
+
+    /** The direct message channel with a user. */
+    fun createDM(userId: string): Channel {
+        {string: any} body = {"recipient_id": userId}
+        return Channel.from(request("POST", "/users/@me/channels", body), "")
+    }
+
+    /** Sends a direct message to a user; fails when the user does not accept them. */
+    fun sendDM(userId: string, text: string): Message {
+        return sendMessage(createDM(userId).id, text)
+    }
+
+    /** Starts a thread on a message. */
+    fun createThread(channelId: string, messageId: string, name: string): Channel {
+        {string: any} body = {"name": name}
+        return Channel.from(request("POST", "/channels/${channelId}/messages/${messageId}/threads", body), "")
+    }
+
+    /** Gives a member a role. */
+    fun addRole(guildId: string, userId: string, roleId: string, reason: string) {
+        requestWithReason("PUT", "/guilds/${guildId}/members/${userId}/roles/${roleId}", null, reason)
+    }
+
+    /** Takes a role from a member. */
+    fun removeRole(guildId: string, userId: string, roleId: string, reason: string) {
+        requestWithReason("DELETE", "/guilds/${guildId}/members/${userId}/roles/${roleId}", null, reason)
+    }
+
+    /** Changes a member's nickname; `""` removes it. */
+    fun setNickname(guildId: string, userId: string, nick: string, reason: string) {
+        {string: any} body = {"nick": nick}
+        requestWithReason("PATCH", "/guilds/${guildId}/members/${userId}", body, reason)
+    }
+
+    /** Stops a member from talking for `seconds` (at most 28 days); `0` ends a timeout. */
+    fun timeout(guildId: string, userId: string, seconds: int, reason: string) {
+        {string: any} body = {"communication_disabled_until": null}
+        if (seconds > 0) {
+            body["communication_disabled_until"] = isoTimestamp(nowMs() + seconds * 1000)
+        }
+        requestWithReason("PATCH", "/guilds/${guildId}/members/${userId}", body, reason)
+    }
+
+    /** Removes a member from a server. */
+    fun kick(guildId: string, userId: string, reason: string) {
+        requestWithReason("DELETE", "/guilds/${guildId}/members/${userId}", null, reason)
+    }
+
+    /** Bans a user, deleting their messages of the last `deleteMessageSeconds` (at most 7 days). */
+    fun ban(guildId: string, userId: string, deleteMessageSeconds: int, reason: string) {
+        {string: any} body = {"delete_message_seconds": deleteMessageSeconds}
+        requestWithReason("PUT", "/guilds/${guildId}/bans/${userId}", body, reason)
+    }
+
+    /** Lifts a ban. */
+    fun unban(guildId: string, userId: string, reason: string) {
+        requestWithReason("DELETE", "/guilds/${guildId}/bans/${userId}", null, reason)
+    }
+
+    /** Replaces the bot's commands with these, in one server or, when `guildId` is `""`, everywhere. */
+    fun setCommands(applicationId: string, guildId: string, commands: [Command]) {
+        [any] list = []
+        for c in commands {
+            list.push(c.toData())
+        }
+        if (guildId == "") {
+            request("PUT", "/applications/${applicationId}/commands", list)
+        } else {
+            request("PUT", "/applications/${applicationId}/guilds/${guildId}/commands", list)
+        }
+    }
+
+    /** Answers an interaction; `kind` is the callback type (4 message, 5 deferred, 6 deferred update, 7 update, 8 autocomplete, 9 modal). */
+    fun interactionResponse(interactionId: string, token: string, kind: int, data: any) {
+        {string: any} body = {"type": kind}
+        if (data != null) {
+            body["data"] = data
+        }
+        request("POST", "/interactions/${interactionId}/${token}/callback", body)
+    }
+
+    /** Changes the answer to an interaction. */
+    fun editOriginalResponse(applicationId: string, token: string, options: MessageOptions): Message {
+        return Message.from(request("PATCH", "/webhooks/${applicationId}/${token}/messages/@original", options.toData()), null)
+    }
+
+    /** Deletes the answer to an interaction. */
+    fun deleteOriginalResponse(applicationId: string, token: string) {
+        request("DELETE", "/webhooks/${applicationId}/${token}/messages/@original", null)
+    }
+
+    /** Sends another message after the answer to an interaction. */
+    fun followUp(applicationId: string, token: string, options: MessageOptions): Message {
+        return Message.from(request("POST", "/webhooks/${applicationId}/${token}", options.toData()), null)
+    }
+}
+
+/**
+ * Activity types, for `Client.setPresence`.
+ *
+ * @since 0.1.0
+ */
+pub def static struct ActivityType {
+    static const PLAYING = 0
+    static const STREAMING = 1
+    static const LISTENING = 2
+    static const WATCHING = 3
+    static const CUSTOM = 4
+    static const COMPETING = 5
+}
+
+/**
+ * A bot: connects to Discord's gateway, keeps the connection alive, and calls your handlers for events, commands,
+ * buttons, select menus and modals. Handlers run one after another on the thread that called `login`; an exception
+ * in one is reported (see `onError`) and does not stop the bot.
+ *
+ * @param token the bot token from the Bot page of the Developer Portal
+ * @param intents which events to receive, see `Intents`
+ * @since 0.1.0
+ */
+pub def struct Client(token: string, intents: int) {
+    Rest rest = new Rest(token)
+    /** The bot's user, set when it is ready. */
+    User user = new User()
+    string applicationId = ""
+    /** The servers the bot is in, by id, kept up to date from the gateway. */
+    {string: Guild} guilds = {}
+    /** The channels of those servers, by id. */
+    {string: Channel} channels = {}
+    /** The prefix of text commands, see `textCommand`. */
+    string prefix = "!"
+    /** When set, commands are registered in this server only, where changes show at once (for development). */
+    string commandGuild = ""
+    /** Whether the commands of `command` replace the bot's registered commands when it is ready (default `true`). */
+    bool registerCommands = true
+    /** The gateway URL; `DISCORD_GATEWAY_URL` sets another one, for example for a test server. */
+    string gatewayUrl = "wss://gateway.discord.gg/?v=10&encoding=json"
+    int shardId = 0
+    int shardCount = 1
+    priv Gateway? gateway = null
+    priv any presence = null
+    priv [Command] commandList = []
+    priv {string: fun(Interaction): void} commandHandlers = {}
+    priv {string: fun(Interaction): void} autocompleteHandlers = {}
+    priv {string: fun(Interaction): void} componentHandlers = {}
+    priv {string: fun(Interaction): void} modalHandlers = {}
+    priv {string: fun(Message, [string]): void} textHandlers = {}
+    priv {string: [fun(any): void]} rawHandlers = {}
+    priv [fun(Ready): void] readyHandlers = []
+    priv [fun(Message): void] messageHandlers = []
+    priv [fun(Message): void] messageUpdateHandlers = []
+    priv [fun(MessageDelete): void] messageDeleteHandlers = []
+    priv [fun(Interaction): void] interactionHandlers = []
+    priv [fun(Guild): void] guildCreateHandlers = []
+    priv [fun(Guild): void] guildDeleteHandlers = []
+    priv [fun(Member): void] memberAddHandlers = []
+    priv [fun(Member): void] memberRemoveHandlers = []
+    priv [fun(Reaction): void] reactionAddHandlers = []
+    priv [fun(Reaction): void] reactionRemoveHandlers = []
+    priv [fun(Exception): void] errorHandlers = []
+
+    fun init() {
+        var g = env("DISCORD_GATEWAY_URL")
+        if (g != "") {
+            gatewayUrl = g
+        }
+    }
+
+    /** Calls `handler` with the data of every gateway event with this name, such as `"TYPING_START"`. */
+    fun on(event: string, handler: fun(any): void): Client {
+        if (!has(rawHandlers, event)) {
+            [fun(any): void] list = []
+            rawHandlers[event] = list
+        }
+        rawHandlers[event]!!.push(handler)
+        return self
+    }
+
+    /** Calls `handler` once the bot is connected and ready, and again after a new session. */
+    fun onReady(handler: fun(Ready): void): Client {
+        readyHandlers.push(handler)
+        return self
+    }
+
+    /** Calls `handler` for every new message the bot can see, its own included. Needs `GUILD_MESSAGES` or `DIRECT_MESSAGES`. */
+    fun onMessage(handler: fun(Message): void): Client {
+        messageHandlers.push(handler)
+        return self
+    }
+
+    /** Calls `handler` when a message is edited; only the changed fields may be set. */
+    fun onMessageUpdate(handler: fun(Message): void): Client {
+        messageUpdateHandlers.push(handler)
+        return self
+    }
+
+    /** Calls `handler` when a message is deleted. */
+    fun onMessageDelete(handler: fun(MessageDelete): void): Client {
+        messageDeleteHandlers.push(handler)
+        return self
+    }
+
+    /** Calls `handler` for every interaction, before the command and component handlers. */
+    fun onInteraction(handler: fun(Interaction): void): Client {
+        interactionHandlers.push(handler)
+        return self
+    }
+
+    /** Calls `handler` when a server becomes available: at start for each server, and when the bot joins one. */
+    fun onGuildCreate(handler: fun(Guild): void): Client {
+        guildCreateHandlers.push(handler)
+        return self
+    }
+
+    /** Calls `handler` when the bot leaves a server or a server becomes unavailable (`guild.unavailable`). */
+    fun onGuildDelete(handler: fun(Guild): void): Client {
+        guildDeleteHandlers.push(handler)
+        return self
+    }
+
+    /** Calls `handler` when someone joins a server. Needs the privileged `GUILD_MEMBERS` intent. */
+    fun onMemberAdd(handler: fun(Member): void): Client {
+        memberAddHandlers.push(handler)
+        return self
+    }
+
+    /** Calls `handler` when someone leaves a server. Needs the privileged `GUILD_MEMBERS` intent. */
+    fun onMemberRemove(handler: fun(Member): void): Client {
+        memberRemoveHandlers.push(handler)
+        return self
+    }
+
+    /** Calls `handler` when someone adds a reaction. Needs `GUILD_MESSAGE_REACTIONS` or `DIRECT_MESSAGE_REACTIONS`. */
+    fun onReactionAdd(handler: fun(Reaction): void): Client {
+        reactionAddHandlers.push(handler)
+        return self
+    }
+
+    /** Calls `handler` when someone removes a reaction. */
+    fun onReactionRemove(handler: fun(Reaction): void): Client {
+        reactionRemoveHandlers.push(handler)
+        return self
+    }
+
+    /** Calls `handler` with exceptions thrown by handlers, instead of logging them. */
+    fun onError(handler: fun(Exception): void): Client {
+        errorHandlers.push(handler)
+        return self
+    }
+
+    /**
+     * Adds a slash or context menu command and the handler for it. The commands are registered with Discord when
+     * the bot is ready (see `registerCommands` and `commandGuild`).
+     */
+    fun command(cmd: Command, handler: fun(Interaction): void): Client {
+        commandList.push(cmd)
+        commandHandlers[cmd.name] = handler
+        return self
+    }
+
+    /** Calls `handler` for the autocomplete of a command's options; answer with `respondChoices`. */
+    fun onAutocomplete(commandName: string, handler: fun(Interaction): void): Client {
+        autocompleteHandlers[commandName] = handler
+        return self
+    }
+
+    /**
+     * Calls `handler` when a button or select menu with this custom id is used. A custom id ending in `*` matches
+     * every custom id that starts with what comes before it: `"vote:*"` matches `"vote:yes"`.
+     */
+    fun onComponent(customId: string, handler: fun(Interaction): void): Client {
+        componentHandlers[customId] = handler
+        return self
+    }
+
+    /** Calls `handler` when a modal with this custom id is submitted; `*` at the end works as in `onComponent`. */
+    fun onModal(customId: string, handler: fun(Interaction): void): Client {
+        modalHandlers[customId] = handler
+        return self
+    }
+
+    /**
+     * Calls `handler` for messages that start with `prefix` and this name, such as `!roll 20`, with the words after
+     * the name. Messages of bots are ignored. Needs the privileged `MESSAGE_CONTENT` intent for other users' messages.
+     */
+    fun textCommand(name: string, handler: fun(Message, [string]): void): Client {
+        textHandlers[lower(name)] = handler
+        return self
+    }
+
+    /**
+     * Sets the bot's status (`"online"`, `"idle"`, `"dnd"` or `"invisible"`) and activity, such as
+     * `setPresence("online", ActivityType.WATCHING, "the logs")`; `""` as the name shows no activity.
+     */
+    fun setPresence(status: string, activityType: int, name: string): Client {
+        [any] activities = []
+        if (name != "") {
+            {string: any} a = {"name": name, "type": activityType}
+            if (activityType == 4) {
+                a["state"] = name
+            }
+            activities.push(a)
+        }
+        {string: any} p = {"since": null, "activities": activities, "status": status, "afk": false}
+        presence = p
+        if (gateway != null) {
+            gateway!!.presence = p
+            try {
+                gateway!!.send(3, p)
+            } catch (e) {
+                Log.debug("discord: presence is sent when connected")
+            }
+        }
+        return self
+    }
+
+    /** The time of the last heartbeat's round trip in milliseconds, or `-1` before the first one. */
+    fun latency(): int {
+        if (gateway == null) {
+            return -1
+        }
+        return gateway!!.latencyMs
+    }
+
+    /** Registers the commands of `command` with Discord now. */
+    fun syncCommands() {
+        if (applicationId == "") {
+            applicationId = jstr(rest.request("GET", "/oauth2/applications/@me", null), "id")
+        }
+        rest.setCommands(applicationId, commandGuild, commandList)
+        var where = "everywhere (can take a while to show)"
+        if (commandGuild != "") {
+            where = "in server ${commandGuild}"
+        }
+        Log.info("discord: registered ${len(commandList)} commands ${where}")
+    }
+
+    /**
+     * Connects to Discord and handles events until `stop` is called. Reconnects by itself when the connection drops.
+     *
+     * @throws GatewayError when Discord ends the session for good, for example for a wrong token or intents that are
+     *     not enabled
+     */
+    fun login() {
+        if (trim(token) == "") {
+            throw new GatewayError("no token: set DISCORD_TOKEN to the token from the Bot page of the Developer Portal", 4004)
+        }
+        var me = self
+        var gw = new Gateway(token, intents, fun(name: string, data: any) {
+            me.handle(name, data)
+        })
+        gw.url = gatewayUrl
+        gw.presence = presence
+        gw.shardId = shardId
+        gw.shardCount = shardCount
+        gateway = gw
+        gw.run()
+    }
+
+    /** Disconnects and makes `login` return. */
+    fun stop() {
+        if (gateway != null) {
+            gateway!!.stop()
+        }
+    }
+
+    priv fun report(what: string, e: Exception) {
+        if (len(errorHandlers) == 0) {
+            Log.error("discord: ${what} failed: ${e.message}")
+            return
+        }
+        for h in errorHandlers {
+            try {
+                h(e)
+            } catch (inner) {
+                Log.error("discord: the error handler failed: ${inner.message}")
+            }
+        }
+    }
+
+    priv fun guard(what: string, f: fun(): void) {
+        try {
+            f()
+        } catch (e) {
+            report(what, e)
+        }
+    }
+
+    priv fun findRoute(routes: {string: fun(Interaction): void}, id: string): string {
+        if (has(routes, id)) {
+            return id
+        }
+        for key, h in routes {
+            if (endsWith(key, "*") && startsWith(id, substring(key, 0, len(key) - 1))) {
+                return key
+            }
+        }
+        return ""
+    }
+
+    priv fun runInteraction(what: string, h: fun(Interaction): void, i: Interaction) {
+        try {
+            h(i)
+        } catch (e) {
+            report(what, e)
+            if (!i.isAnswered() && i.type != 4) {
+                try {
+                    i.replyEphemeral("Something went wrong while handling this.")
+                } catch {
+                }
+            }
+        }
+    }
+
+    priv fun cacheGuild(g: Guild) {
+        var old = guilds[g.id] ?? null
+        if (old != null && len(g.channels) == 0) {
+            g.channels = old!!.channels
+        }
+        guilds[g.id] = g
+        for c in g.channels {
+            channels[c.id] = c
+        }
+    }
+
+    priv fun cacheChannel(c: Channel, deleted: bool) {
+        if (deleted) {
+            remove(channels, c.id)
+        } else {
+            channels[c.id] = c
+        }
+        var g = guilds[c.guildId] ?? null
+        if (g != null) {
+            [Channel] kept = []
+            for old in g!!.channels {
+                if (old.id != c.id) {
+                    kept.push(old)
+                }
+            }
+            if (!deleted) {
+                kept.push(c)
+            }
+            g!!.channels = kept
+        }
+    }
+
+    /** Handles one gateway event; `login` calls it for every event. */
+    fun handle(name: string, d: any) {
+        var me = self
+        for h in rawHandlers[name] ?? [] {
+            guard(name, fun() {
+                h(d)
+            })
+        }
+        if (name == "READY") {
+            user = User.from(jget(d, "user"))
+            applicationId = jstr(jget(d, "application"), "id")
+            var ready = new Ready()
+            ready.user = user
+            ready.sessionId = jstr(d, "session_id")
+            ready.applicationId = applicationId
+            for g in jarr(d, "guilds") {
+                ready.guildIds.push(jstr(g, "id"))
+            }
+            Log.info("discord: logged in as ${user.tag()}")
+            if (registerCommands && len(commandList) > 0) {
+                guard("registering commands", fun() {
+                    me.syncCommands()
+                })
+            }
+            for h in readyHandlers {
+                guard("ready", fun() {
+                    h(ready)
+                })
+            }
+        } else if (name == "GUILD_CREATE" || name == "GUILD_UPDATE") {
+            var g = Guild.from(d)
+            cacheGuild(g)
+            if (name == "GUILD_CREATE") {
+                for h in guildCreateHandlers {
+                    guard("guild create", fun() {
+                        h(g)
+                    })
+                }
+            }
+        } else if (name == "GUILD_DELETE") {
+            var g = guilds[jstr(d, "id")] ?? Guild.from(d)
+            g.unavailable = jbool(d, "unavailable")
+            if (!g.unavailable) {
+                remove(guilds, g.id)
+                for c in g.channels {
+                    remove(channels, c.id)
+                }
+            }
+            for h in guildDeleteHandlers {
+                guard("guild delete", fun() {
+                    h(g)
+                })
+            }
+        } else if (name == "CHANNEL_CREATE" || name == "CHANNEL_UPDATE" || name == "THREAD_CREATE" || name == "THREAD_UPDATE") {
+            cacheChannel(Channel.from(d, ""), false)
+        } else if (name == "CHANNEL_DELETE" || name == "THREAD_DELETE") {
+            cacheChannel(Channel.from(d, ""), true)
+        } else if (name == "MESSAGE_CREATE") {
+            var m = Message.from(d, me)
+            for h in messageHandlers {
+                guard("message", fun() {
+                    h(m)
+                })
+            }
+            if (prefix != "" && !m.author.bot && startsWith(m.content, prefix) && len(textHandlers) > 0) {
+                [string] words = []
+                for w in split(substring(m.content, len(prefix)), " ") {
+                    if (trim(w) != "") {
+                        words.push(trim(w))
+                    }
+                }
+                if (len(words) > 0) {
+                    var h = textHandlers[lower(words[0])] ?? null
+                    if (h != null) {
+                        var args = slice(words, 1)
+                        var handler = h!!
+                        guard("text command ${words[0]}", fun() {
+                            handler(m, args)
+                        })
+                    }
+                }
+            }
+        } else if (name == "MESSAGE_UPDATE") {
+            var m = Message.from(d, me)
+            for h in messageUpdateHandlers {
+                guard("message update", fun() {
+                    h(m)
+                })
+            }
+        } else if (name == "MESSAGE_DELETE") {
+            var del = MessageDelete { id: jstr(d, "id"), channelId: jstr(d, "channel_id"), guildId: jstr(d, "guild_id") }
+            for h in messageDeleteHandlers {
+                guard("message delete", fun() {
+                    h(del)
+                })
+            }
+        } else if (name == "MESSAGE_REACTION_ADD" || name == "MESSAGE_REACTION_REMOVE") {
+            var r = Reaction.from(d, me)
+            var list = reactionAddHandlers
+            if (name == "MESSAGE_REACTION_REMOVE") {
+                list = reactionRemoveHandlers
+            }
+            for h in list {
+                guard("reaction", fun() {
+                    h(r)
+                })
+            }
+        } else if (name == "GUILD_MEMBER_ADD" || name == "GUILD_MEMBER_REMOVE") {
+            var m = Member.from(d, jstr(d, "guild_id"))
+            var list = memberAddHandlers
+            if (name == "GUILD_MEMBER_REMOVE") {
+                list = memberRemoveHandlers
+            }
+            for h in list {
+                guard("member", fun() {
+                    h(m)
+                })
+            }
+        } else if (name == "INTERACTION_CREATE") {
+            var i = Interaction.from(d, me)
+            for h in interactionHandlers {
+                runInteraction("interaction", h, i)
+            }
+            if (i.isAnswered()) {
+                return
+            }
+            if (i.type == 2) {
+                var h = commandHandlers[i.commandName] ?? null
+                if (h != null) {
+                    runInteraction("command /${i.commandName}", h!!, i)
+                }
+            } else if (i.type == 4) {
+                var h = autocompleteHandlers[i.commandName] ?? null
+                if (h != null) {
+                    runInteraction("autocomplete of /${i.commandName}", h!!, i)
+                }
+            } else if (i.type == 3) {
+                var key = findRoute(componentHandlers, i.customId)
+                if (key != "") {
+                    runInteraction("component ${i.customId}", componentHandlers[key]!!, i)
+                }
+            } else if (i.type == 5) {
+                var key = findRoute(modalHandlers, i.customId)
+                if (key != "") {
+                    runInteraction("modal ${i.customId}", modalHandlers[key]!!, i)
+                }
+            }
+        }
+    }
+}
+
+/** `**text**`. */
+pub fun bold(text: string): string {
+    return "**${text}**"
+}
+
+/** `*text*`. */
+pub fun italic(text: string): string {
+    return "*${text}*"
+}
+
+/** `__text__`. */
+pub fun underline(text: string): string {
+    return "__${text}__"
+}
+
+/** `~~text~~`. */
+pub fun strikethrough(text: string): string {
+    return "~~${text}~~"
+}
+
+/** `||text||`, hidden until clicked. */
+pub fun spoiler(text: string): string {
+    return "||${text}||"
+}
+
+/** Text in a code span. */
+pub fun inlineCode(text: string): string {
+    return "`${text}`"
+}
+
+/** A code block, highlighted as `language` (`""` for none). */
+pub fun codeBlock(language: string, code: string): string {
+    return "```${language}\n${code}\n```"
+}
+
+/** Every line of `text` as a quote. */
+pub fun blockQuote(text: string): string {
+    return ">>> ${text}"
+}
+
+/** `[text](url)`, a link with its own text. */
+pub fun hyperlink(text: string, url: string): string {
+    return "[${text}](${url})"
+}
+
+/** `<@id>`. */
+pub fun userMention(userId: string): string {
+    return "<@${userId}>"
+}
+
+/** `<#id>`. */
+pub fun channelMention(channelId: string): string {
+    return "<#${channelId}>"
+}
+
+/** `<@&id>`. */
+pub fun roleMention(roleId: string): string {
+    return "<@&${roleId}>"
+}
+
+/**
+ * A time that every reader sees in their own time zone, from seconds since 1970. `style` is `"t"`, `"T"`, `"d"`,
+ * `"D"`, `"f"`, `"F"` or `"R"` (relative, "in 5 minutes"), or `""` for Discord's default.
+ */
+pub fun timestampTag(unixSeconds: int, style: string): string {
+    if (style == "") {
+        return "<t:${unixSeconds}>"
+    }
+    return "<t:${unixSeconds}:${style}>"
+}
+
+/** `text` with Markdown characters escaped, so it shows as typed. */
+pub fun escapeMarkdown(text: string): string {
+    var out = ""
+    for c in chars(text) {
+        if (contains("\\*_~`|>#-[]()", c)) {
+            out = out + "\\" + c
+        } else {
+            out = out + c
+        }
+    }
+    return out
+}
+
+/** When something with this id (a snowflake) was created, in milliseconds since 1970. */
+pub fun snowflakeTime(id: string): int {
+    if (!isInt(id)) {
+        return 0
+    }
+    return (toInt(id) >> 22) + 1420070400000
 }

@@ -2,10 +2,12 @@
 name = "github.com/S42yt/discord.bn"
 version = "0.1.0"
 kind = "lib"
-target = "bvm"
+target = "native"
 main = "src/lib.bn"
+description = "A Discord library for Burn: gateway events, slash commands, components, modals and the REST API"
 
 [dependencies]
 
 [scripts]
-test = "burni tests/main.bn"
+test = "burn run tests/main.bn"
+e2e = "sh tests/e2e.sh"
