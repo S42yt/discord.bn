@@ -70,7 +70,7 @@ fun main() {
         e.addField("/roll", "Roll a die", true).addField("/poll", "Start a poll", true).addField("/color", "Pick a color", true)
         e.addField("/feedback", "Send feedback", true).addField("/info", "About a user", true).addField("/fruit", "Autocomplete", true)
         e.addField("Text commands", "`!ping`, `!echo <text>`", false).setFooter("Up ${uptime()}", "").setTimestamp(nowMs())
-        var links = new ActionRow().add(Button.link("https://github.com/S42yt/discord.bn", "Source")).add(Button.link("https://burn.opengl.tech", "Burn"))
+        var links = new ActionRow().add(Button.link("https://github.com/S42yt/discord.bn", "Source")).add(Button.link("https://burn.s42yt.dev", "Burn"))
         i.replyWith(MessageOptions.embed(e).addRow(links).setEphemeral(true))
     })
 

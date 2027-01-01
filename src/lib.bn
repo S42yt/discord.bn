@@ -1249,7 +1249,7 @@ pub def interface Component {
  * @since 0.1.0
  * @example
  *     var yes = Button.success("vote:yes", "Yes")
- *     var docs = Button.link("https://burn.opengl.tech", "Docs")
+ *     var docs = Button.link("https://burn.s42yt.dev", "Docs")
  */
 pub def struct Button(style: int, label: string, customId: string, url: string) :: Component {
     priv string emoji = ""
