@@ -57,9 +57,9 @@ fun main() {
     })
 
     test("components and messages", fun() {
-        var row = new ActionRow().add(Button.primary("go", "Go").setEmoji("🎉")).add(Button.link("https://burn.opengl.tech", "Docs"))
+        var row = new ActionRow().add(Button.primary("go", "Go").setEmoji("🎉")).add(Button.link("https://burn.s42yt.dev", "Docs"))
         var m = MessageOptions.text("pick").addRow(row).setReply("9").setEphemeral(true).setAllowMentions(false)
-        expectEqual(toJSON(m.toData()), "{\"content\":\"pick\",\"embeds\":[],\"components\":[{\"type\":1,\"components\":[{\"type\":2,\"style\":1,\"label\":\"Go\",\"disabled\":false,\"custom_id\":\"go\",\"emoji\":{\"name\":\"🎉\"}},{\"type\":2,\"style\":5,\"label\":\"Docs\",\"disabled\":false,\"url\":\"https://burn.opengl.tech\"}]}],\"flags\":64,\"message_reference\":{\"message_id\":\"9\",\"fail_if_not_exists\":false},\"allowed_mentions\":{\"parse\":[]}}")
+        expectEqual(toJSON(m.toData()), "{\"content\":\"pick\",\"embeds\":[],\"components\":[{\"type\":1,\"components\":[{\"type\":2,\"style\":1,\"label\":\"Go\",\"disabled\":false,\"custom_id\":\"go\",\"emoji\":{\"name\":\"🎉\"}},{\"type\":2,\"style\":5,\"label\":\"Docs\",\"disabled\":false,\"url\":\"https://burn.s42yt.dev\"}]}],\"flags\":64,\"message_reference\":{\"message_id\":\"9\",\"fail_if_not_exists\":false},\"allowed_mentions\":{\"parse\":[]}}")
         var menu = SelectMenu.strings("color").addOption("Red", "r", "").addOption("Blue", "b", "cold").setPlaceholder("Color")
         expectEqual(toJSON(menu.toData()), "{\"type\":3,\"custom_id\":\"color\",\"min_values\":1,\"max_values\":1,\"disabled\":false,\"placeholder\":\"Color\",\"options\":[{\"label\":\"Red\",\"value\":\"r\"},{\"label\":\"Blue\",\"value\":\"b\",\"description\":\"cold\"}]}")
         var modal = new Modal("fb", "Feedback").addField(TextInput.paragraph("text", "What do you think?").setRequired(false))
